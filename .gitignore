@@ -1,0 +1,34 @@
+# Build & training artifacts
+build-host/
+build-host-en/
+build-host-wsl/
+build-arm/
+build-arm-en/
+build-arm-vi/
+build-arm-ja/
+build-arm-th/
+build-release/
+build-tmp-*/
+build-looks/
+captures/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Makefile
+compile_commands.json
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Temporary & editor files
+*.log
+*.tmp
+*.bak
+backups/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
