@@ -15,6 +15,9 @@ void zvp_input_init(zvp_input_state_t *st, uint32_t c1_keycode)
     st->palette_active = false;
     st->edge_swipe_enabled = true;
     st->pose_edge_swipe_enabled = true;
+    st->pose_active = false;
+    st->pose_rocker_switch_enabled = true;
+    st->pose_param_fade_enabled = true;
 #if ZVP_FEAT_PALETTE
     st->fn_long_mode = ZVP_FN_LONG_PALETTE;
     st->fn_long_enabled = true;
@@ -52,6 +55,7 @@ typedef struct zvp_zoom_func_meta {
     const char          *vi;
     const char          *ja;
     const char          *th;
+    const char          *id;
 } zvp_zoom_func_meta_t;
 
 /* 存活虚拟槽位（按优先级）：槽 0 为机身无物理键的 C4；
@@ -66,146 +70,146 @@ static const zvp_zoom_func_meta_t k_zoom_func_table[ZVP_ZOOM_FUNC_COUNT] = {
     [ZVP_ZOOM_FUNC_STOCK] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "原厂默认(变焦)", "Stock (Zoom)", "Mặc định (zoom)",
-        "標準 (ズーム)", "ค่าเดิม (ซูม)"
+        "標準 (ズーム)", "ค่าเดิม (ซูม)", "Bawaan (Zoom)"
     },
     [ZVP_ZOOM_FUNC_EXP_FOCUS] = {
         0u, ZVP_ZOOM_SLOT_PREF_AEL, ZVP_CUST_FID_FOCUS_MAG_S, ZVP_CUST_FID_FOCUS_MAG_M,
         "放大对焦", "Focus Magnifier", "Phóng đại lấy nét",
-        "ピント拡大", "ขยายจุดโฟกัส"
+        "ピント拡大", "ขยายจุดโฟกัส", "Perbesar Fokus"
     },
     [ZVP_ZOOM_FUNC_WB] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_WB, ZVP_CUST_FID_WB,
         "白平衡", "White Balance", "Cân bằng trắng",
-        "ホワイトバランス", "ไวท์บาลานซ์"
+        "ホワイトバランス", "ไวท์บาลานซ์", "White Balance"
     },
     [ZVP_ZOOM_FUNC_AEL] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_AEL_TOGGLE_S, ZVP_CUST_FID_AEL_TOGGLE_M,
         "AE锁定", "AEL", "Khóa AE",
-        "AEロック", "ล็อก AE"
+        "AEロック", "ล็อก AE", "Kunci AE"
     },
     [ZVP_ZOOM_FUNC_AF_MF] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_AFMF_TOGGLE, ZVP_CUST_FID_AFMF_TOGGLE,
         "AF·MF切换", "AF/MF Toggle", "Chuyển AF/MF",
-        "AF/MF切替", "สลับ AF/MF"
+        "AF/MF切替", "สลับ AF/MF", "Alih AF/MF"
     },
     [ZVP_ZOOM_FUNC_PEAKING] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_PEAKING_S, ZVP_CUST_FID_PEAKING_M,
         "峰值", "Peaking", "Viền nét",
-        "ピーキング", "พีคกิ้ง"
+        "ピーキング", "พีคกิ้ง", "Peaking"
     },
     [ZVP_ZOOM_FUNC_ZEBRA] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_ZEBRA_S, ZVP_CUST_FID_ZEBRA_M,
         "斑马纹", "Zebra", "Sọc zebra",
-        "ゼブラ表示", "ลายม้าลาย"
+        "ゼブラ表示", "ลายม้าลาย", "Zebra"
     },
     [ZVP_ZOOM_FUNC_EXP_MODE] = {
         0u, ZVP_ZOOM_SLOT_ONLY_AEL, ZVP_CUST_FID_SHOOT_MODE, ZVP_CUST_FID_SHOOT_MODE,
         "曝光模式P·A·S·M", "Exp Mode P/A/S/M", "Phơi sáng P/A/S/M",
-        "露出モードP/A/S/M", "โหมดวัดแสง P/A/S/M"
+        "露出モードP/A/S/M", "โหมดวัดแสง P/A/S/M", "Mode Eks P/A/S/M"
     },
     [ZVP_ZOOM_FUNC_REMOVED_C2] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "虚拟C2(已移除)", "Virtual C2 (removed)", "Phím C2 ảo (đã bỏ)",
-        "仮想C2(廃止)", "C2 เสมือน (ลบแล้ว)"
+        "仮想C2(廃止)", "C2 เสมือน (ลบแล้ว)", "C2 Virtual (dihapus)"
     },
     [ZVP_ZOOM_FUNC_REMOVED_C3] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "虚拟C3(已移除)", "Virtual C3 (removed)", "Phím C3 ảo (đã bỏ)",
-        "仮想C3(廃止)", "C3 เสมือน (ลบแล้ว)"
+        "仮想C3(廃止)", "C3 เสมือน (ลบแล้ว)", "C3 Virtual (dihapus)"
     },
     [ZVP_ZOOM_FUNC_DISABLE] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "变焦拨杆禁用", "Disable Lever", "Tắt cần zoom",
-        "レバー無効", "ปิดก้านซูม"
+        "レバー無効", "ปิดก้านซูม", "Matikan Tuas"
     },
     [ZVP_ZOOM_FUNC_SAFETY_SHUTTER] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "安全快门切换", "Safety Shutter", "Chớp an toàn",
-        "安全シャッター切替", "ชัตเตอร์ปลอดภัย"
+        "安全シャッター切替", "ชัตเตอร์ปลอดภัย", "Rana Aman"
     },
     [ZVP_ZOOM_FUNC_LUT_DRAWER] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "滤镜抽屉", "Filter Drawer", "Ngăn lọc màu",
-        "フィルタドロワー", "ลิ้นชักฟิลเตอร์"
+        "フィルタドロワー", "ลิ้นชักฟิลเตอร์", "Laci Filter"
     },
     /* —— 原厂「自定义操作」高频功能（FuncID 见 include/zvp_abi.h）—— */
     [ZVP_ZOOM_FUNC_ISO] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_ISO, ZVP_CUST_FID_ISO,
         "ISO感光度", "ISO", "Độ nhạy ISO",
-        "ISO感度", "ค่า ISO"
+        "ISO感度", "ค่า ISO", "ISO"
     },
     [ZVP_ZOOM_FUNC_EXP_COMP] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_EXP_COMP, ZVP_CUST_FID_EXP_COMP,
         "曝光补偿", "Exposure Comp.", "Bù phơi sáng",
-        "露出補正", "ชดเชยแสง"
+        "露出補正", "ชดเชยแสง", "Komp. Eksposur"
     },
     [ZVP_ZOOM_FUNC_METERING] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_METERING, ZVP_CUST_FID_METERING,
         "测光模式", "Metering Mode", "Đo sáng",
-        "測光モード", "โหมดวัดแสง"
+        "測光モード", "โหมดวัดแสง", "Mode Metering"
     },
     [ZVP_ZOOM_FUNC_DRIVE_MODE] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_DRIVE_MODE, ZVP_CUST_FID_DRIVE_MODE,
         "驱动模式", "Drive Mode", "Chế độ chụp",
-        "ドライブモード", "โหมดขับเคลื่อน"
+        "ドライブモード", "โหมดขับเคลื่อน", "Mode Drive"
     },
     [ZVP_ZOOM_FUNC_CREATIVE_STYLE] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_CREATIVE_STYLE, ZVP_CUST_FID_CREATIVE_STYLE,
         "创意风格", "Creative Style", "Phong cách sáng tạo",
-        "クリエイティブスタイル", "สไตล์สร้างสรรค์"
+        "クリエイティブスタイル", "สไตล์สร้างสรรค์", "Gaya Kreatif"
     },
     [ZVP_ZOOM_FUNC_PICTURE_PROFILE] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_PICTURE_PROFILE, ZVP_CUST_FID_PICTURE_PROFILE,
         "图像配置文件", "Picture Profile", "Hồ sơ hình ảnh",
-        "ピクチャープロファイル", "โปรไฟล์ภาพ"
+        "ピクチャープロファイル", "โปรไฟล์ภาพ", "Profil Gambar"
     },
     [ZVP_ZOOM_FUNC_FOCUS_MODE] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_FOCUS_MODE, ZVP_CUST_FID_FOCUS_MODE,
         "对焦模式", "Focus Mode", "Chế độ lấy nét",
-        "フォーカスモード", "โหมดโฟกัส"
+        "フォーカスモード", "โหมดโฟกัส", "Mode Fokus"
     },
     [ZVP_ZOOM_FUNC_FOCUS_AREA] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_FOCUS_AREA, ZVP_CUST_FID_FOCUS_AREA,
         "对焦区域", "Focus Area", "Vùng lấy nét",
-        "フォーカスエリア", "พื้นที่โฟกัส"
+        "フォーカスエリア", "พื้นที่โฟกัส", "Area Fokus"
     },
     [ZVP_ZOOM_FUNC_FACE_DETECT] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_FACE_DETECT, ZVP_CUST_FID_FACE_DETECT,
         "人脸检测/笑脸", "Face/Smile Detect", "Nhận diện khuôn mặt",
-        "顔/瞳検出", "ตรวจจับใบหน้า"
+        "顔/瞳検出", "ตรวจจับใบหน้า", "Deteksi Wajah"
     },
     [ZVP_ZOOM_FUNC_SOFT_SKIN] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_SOFT_SKIN, ZVP_CUST_FID_SOFT_SKIN,
         "柔肤效果", "Soft Skin Effect", "Làm mịn da",
-        "美肌効果", "ผิวนุ่มนวล"
+        "美肌効果", "ผิวนุ่มนวล", "Halus Kulit"
     },
     [ZVP_ZOOM_FUNC_PORTRAIT_FRAME] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_PORTRAIT_FRAME, ZVP_CUST_FID_PORTRAIT_FRAME,
         "肖像构图", "Portrait Framing", "Bố cục chân dung",
-        "オートフレーミング", "จัดกรอบบุคคล"
+        "オートフレーミング", "จัดกรอบบุคคล", "Bingkai Potret"
     },
     [ZVP_ZOOM_FUNC_LOCK_ON_AF] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_LOCK_ON_AF, ZVP_CUST_FID_LOCK_ON_AF,
         "对象跟踪", "Lock-on AF", "Bám đuổi đối tượng",
-        "トラッキングAF", "ติดตามวัตถุ AF"
+        "トラッキングAF", "ติดตามวัตถุ AF", "Lacak AF"
     },
     /* 不占用任何原厂自定义键槽：拨杆事件在插件内部转为拨盘手势，原厂 setter 直接写曝光模式 */
     [ZVP_ZOOM_FUNC_MODE_DIAL] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "虚拟模式拨盘", "Virtual Mode Dial", "Vòng xoay chế độ ảo",
-        "仮想モードダイヤル", "แป้นหมุนโหมดเสมือน"
+        "仮想モードダイヤル", "แป้นหมุนโหมดเสมือน", "Dial Mode Virtual"
     },
     /* 不占用任何原厂自定义键槽：纯插件姿势引导开关/切下一张 */
     [ZVP_ZOOM_FUNC_POSE_GUIDE] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "姿势引导", "Pose Guide", "Dáng mẫu",
-        "ポーズガイド", "ไกด์ท่าโพส"
+        "ポーズガイド", "ไกด์ท่าโพส", "Panduan Pose"
     },
     /* 不占用任何原厂自定义键槽：纯插件手动 AWB 锁定切换 */
     [ZVP_ZOOM_FUNC_AWB_LOCK] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "AWB锁定", "AWB Lock", "Khóa AWB",
-        "AWBロック", "ล็อก AWB"
+        "AWBロック", "ล็อก AWB", "Kunci AWB"
     },
 };
 
@@ -494,6 +498,7 @@ const char *zvp_zoom_func_label(zvp_zoom_func_t func, zvp_label_lang_t lang)
     case ZVP_LABEL_VI: return k_zoom_func_table[func].vi;
     case ZVP_LABEL_JA: return k_zoom_func_table[func].ja;
     case ZVP_LABEL_TH: return k_zoom_func_table[func].th;
+    case ZVP_LABEL_ID: return k_zoom_func_table[func].id;
     case ZVP_LABEL_EN:
     default:           return k_zoom_func_table[func].en;
     }
@@ -555,6 +560,19 @@ void zvp_input_set_pose_edge_swipe_enabled(zvp_input_state_t *st, bool enable)
     }
 }
 
+void zvp_input_set_pose_runtime_flags(zvp_input_state_t *st,
+                                      bool active,
+                                      bool rocker_switch_enabled,
+                                      bool param_fade_enabled)
+{
+    if (!st) {
+        return;
+    }
+    st->pose_active = active;
+    st->pose_rocker_switch_enabled = rocker_switch_enabled;
+    st->pose_param_fade_enabled = param_fade_enabled;
+}
+
 void zvp_input_set_fn_long_mode(zvp_input_state_t *st, zvp_fn_long_mode_t mode)
 {
     if (!st) {
@@ -564,8 +582,11 @@ void zvp_input_set_fn_long_mode(zvp_input_state_t *st, zvp_fn_long_mode_t mode)
         mode = ZVP_FN_LONG_OFF;
     }
 #if !ZVP_FEAT_PALETTE
-    mode = ZVP_FN_LONG_OFF;
-#elif !ZVP_FEAT_LUT
+    if (mode == ZVP_FN_LONG_PALETTE) {
+        mode = ZVP_FN_LONG_OFF;
+    }
+#endif
+#if !ZVP_FEAT_LUT
     if (mode == ZVP_FN_LONG_LUT) {
         mode = ZVP_FN_LONG_OFF;
     }
@@ -819,14 +840,14 @@ static uint32_t process_zoom_lever_key(zvp_input_state_t *st,
         *io_is_down = false;
         return ZVP_ACT_NONE;
     }
-    if (func == ZVP_ZOOM_FUNC_DISABLE) {
-        *io_is_down = false;
-        return ZVP_ACT_CONSUME_SYS;
-    }
-    /* 回放界面中非禁用模式保留原厂照片放大与缩略图索引功能 */
+    /* 回放界面中全部自定义模式（含禁用）均恢复原厂照片放大与缩略图索引功能 */
     if (st->playback_active) {
         *io_is_down = false;
         return ZVP_ACT_NONE;
+    }
+    if (func == ZVP_ZOOM_FUNC_DISABLE) {
+        *io_is_down = false;
+        return ZVP_ACT_CONSUME_SYS;
     }
     if (is_aux) {
         return ZVP_ACT_CONSUME_SYS;
@@ -949,6 +970,59 @@ static uint32_t process_mode_dial_overlay_key(zvp_input_state_t *st, uint32_t ke
 }
 #endif /* ZVP_FEAT_ZOOM_LEVER */
 
+#if ZVP_FEAT_POSE_GUIDE
+/* 姿势引导激活态下 W/T 变焦拨杆无冲突临时接管（选项A：W=上一条, T=下一条）。
+ * 按下时锁存所有权，确保同一侧主包/+4辅包的松开成对吃尽，关闭线稿瞬间毫秒归还原 W/T 功能。 */
+static bool process_pose_rocker_key(zvp_input_state_t *st,
+                                    bool is_w,
+                                    bool is_aux,
+                                    bool is_press)
+{
+    bool *p_down      = is_w ? &st->pose_w_down      : &st->pose_t_down;
+    bool *p_owned     = is_w ? &st->pose_w_owned     : &st->pose_t_owned;
+    bool *p_aux_owned = is_w ? &st->pose_w_aux_owned : &st->pose_t_aux_owned;
+    bool takeover = st->pose_active && st->pose_rocker_switch_enabled &&
+                    !st->menu_visible && !st->lut_drawer_open &&
+                    !st->playback_active && !st->native_ui_open &&
+                    !st->mode_dial_visible && !st->mode_dial_applying;
+    if (is_aux) {
+        if (is_press) {
+            *p_aux_owned = *p_down ? *p_owned : takeover;
+            return *p_aux_owned;
+        }
+        bool was = *p_aux_owned;
+        *p_aux_owned = false;
+        return was;
+    }
+    if (is_press) {
+        if (!*p_down) {
+            *p_down = true;
+            *p_owned = takeover;
+            if (*p_owned) {
+                *p_aux_owned = true;
+                __atomic_add_fetch(&st->pose_step_delta, is_w ? -1 : 1, __ATOMIC_RELEASE);
+                return true;
+            }
+            return false;
+        }
+        return *p_owned;
+    }
+    bool was = *p_owned;
+    *p_down = false;
+    *p_owned = false;
+    return was;
+}
+
+static bool is_pose_param_adjust_keycode(uint32_t keycode)
+{
+    return keycode == ZVP_KEY_UP || keycode == ZVP_KEY_DOWN ||
+           keycode == ZVP_KEY_LEFT || keycode == ZVP_KEY_RIGHT ||
+           keycode == ZVP_KEY_ISO || keycode == ZVP_KEY_EXP_COMP ||
+           keycode == ZVP_KEY_WB || keycode == ZVP_KEY_DRIVE ||
+           keycode == ZVP_KEY_DISP || keycode == ZVP_KEY_AF_MF;
+}
+#endif
+
 uint32_t zvp_input_process_key(zvp_input_state_t *st,
                                uint32_t keycode,
                                bool is_press,
@@ -971,6 +1045,16 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
             act |= ZVP_ACT_CLOSE_LUT_DRAWER;
         }
         return act;
+    }
+
+    /* 半按快门(S1)：仅关闭 C1 插件菜单，绝不关闭滤镜抽屉（否则滤镜选择会被误退出）。
+     * 不含 CONSUME_SYS：半按照常透传原厂完成自动对焦，与虚拟拨盘快门取消同一惯例。 */
+    if (is_press && st->menu_visible) {
+        uint32_t s1_base = keycode & ~0xFu;
+        if (s1_base == 0x15010020u || s1_base == 0x15010230u) {
+            st->menu_visible = false;
+            return ZVP_ACT_CLOSE_MENU; /* 只关菜单，lut_drawer_open 原样保留 */
+        }
     }
 
     bool ui_active = st->menu_visible || st->lut_drawer_open;
@@ -1030,17 +1114,20 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
         }
     }
 
-#if ZVP_FEAT_PALETTE || ZVP_FEAT_SAFETY_SHUTTER
+#if ZVP_FEAT_PALETTE || ZVP_FEAT_LUT || ZVP_FEAT_SAFETY_SHUTTER
     /* FN 键：长按按模式开关滤镜抽屉或调色盘、短按回放原厂；安全快门设为 FN 双击时亦识别双击；均关则零延迟透传 */
     if (keycode == ZVP_KEY_FN) {
         zvp_fn_long_mode_t fn_mode = ZVP_FN_LONG_OFF;
         bool want_fn_long = false;
         bool want_safety_fn = false;
-#if ZVP_FEAT_PALETTE
+#if ZVP_FEAT_PALETTE || ZVP_FEAT_LUT
         fn_mode = st->fn_long_mode;
+#if ZVP_FEAT_PALETTE
         if (fn_mode == ZVP_FN_LONG_PALETTE) {
             want_fn_long = true;
-        } else if (fn_mode == ZVP_FN_LONG_LUT) {
+        } else
+#endif
+        if (fn_mode == ZVP_FN_LONG_LUT) {
 #if ZVP_FEAT_LUT
             /* 滤镜抽屉开启态始终允许长按关闭；未开启态避让回放与原厂菜单（不依赖左滑开关） */
             want_fn_long = st->lut_drawer_open || (!st->playback_active && !st->native_ui_open);
@@ -1097,6 +1184,7 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
             }
             return act;
         }
+#endif
 #if ZVP_FEAT_LUT
         if (act & ZVP_ACT_TOGGLE_LUT_DRAWER) {
             st->fn_last_tap_ms = 0u;
@@ -1114,7 +1202,6 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
             }
             return act;
         }
-#endif
 #endif
 #if ZVP_FEAT_SAFETY_SHUTTER
         if ((act & ZVP_ACT_REPLAY_FN) && want_safety_fn) {
@@ -1165,6 +1252,17 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
     }
 #endif
 
+#if ZVP_FEAT_POSE_GUIDE
+    /* 姿势线稿激活态且开启「拨杆切姿」时，W/T 临时优先切上一条/下一条，不改任何原自定义配置 */
+    if (zvp_input_is_zoom_keycode(keycode)) {
+        bool is_w = keycode == ZVP_KEY_ZOOM_W || keycode == ZVP_KEY_ZOOM_W_AUX;
+        bool is_aux = keycode == ZVP_KEY_ZOOM_W_AUX || keycode == ZVP_KEY_ZOOM_T_AUX;
+        if (process_pose_rocker_key(st, is_w, is_aux, is_press)) {
+            return ZVP_ACT_CONSUME_SYS;
+        }
+    }
+#endif
+
 #if ZVP_FEAT_ZOOM_LEVER
     if (zvp_input_is_zoom_keycode(keycode)) {
         bool is_w = keycode == ZVP_KEY_ZOOM_W || keycode == ZVP_KEY_ZOOM_W_AUX;
@@ -1188,6 +1286,18 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
 
     /* 菜单关闭状态下，除拨盘浮层接管的确认/取消键外，所有方向键/确认键全部放行给相机 */
     if (!ui_active) {
+#if ZVP_FEAT_POSE_GUIDE
+        if (is_press && st->pose_active) {
+            if (keycode == 0x15010020u || keycode == 0x15010230u) {
+                /* S1 半按快门：立即解除调参淡出，100% 透传快门 */
+                __atomic_add_fetch(&st->pose_shutter_s1_seq, 1u, __ATOMIC_RELEASE);
+            } else if (st->pose_param_fade_enabled &&
+                       !st->playback_active && !st->native_ui_open && !st->mode_dial_visible &&
+                       is_pose_param_adjust_keycode(keycode)) {
+                __atomic_add_fetch(&st->pose_param_adjust_seq, 1u, __ATOMIC_RELEASE);
+            }
+        }
+#endif
 #if ZVP_FEAT_ZOOM_LEVER
         return process_mode_dial_overlay_key(st, keycode, is_press);
 #else
@@ -1271,12 +1381,13 @@ uint32_t zvp_input_tick(zvp_input_state_t *st, uint64_t now_ms)
             act |= ZVP_ACT_CLOSE_LUT_DRAWER;
         }
     }
-#if ZVP_FEAT_PALETTE
+#if ZVP_FEAT_PALETTE || ZVP_FEAT_LUT
     if (st->fn_long_mode != ZVP_FN_LONG_OFF && st->fn_is_down && !st->fn_long_fired &&
         now_ms >= st->fn_press_ms &&
         (now_ms - st->fn_press_ms) >= ZVP_C1_LONG_PRESS_MS) {
         st->fn_long_fired = true;
         st->fn_last_tap_ms = 0u;
+#if ZVP_FEAT_PALETTE
         if (st->fn_long_mode == ZVP_FN_LONG_PALETTE) {
             act |= ZVP_ACT_TOGGLE_PALETTE | ZVP_ACT_CONSUME_SYS;
             if (st->lut_drawer_open) {
@@ -1284,7 +1395,9 @@ uint32_t zvp_input_tick(zvp_input_state_t *st, uint64_t now_ms)
                 st->lut_ruler_active = false;
                 act |= ZVP_ACT_CLOSE_LUT_DRAWER;
             }
-        } else if (st->fn_long_mode == ZVP_FN_LONG_LUT) {
+        } else
+#endif
+        if (st->fn_long_mode == ZVP_FN_LONG_LUT) {
 #if ZVP_FEAT_LUT
             act |= ZVP_ACT_CONSUME_SYS;
             if (st->lut_drawer_open) {
@@ -1326,7 +1439,16 @@ uint32_t zvp_input_process_dial(zvp_input_state_t *st,
                                 uint32_t keycode,
                                 int32_t delta)
 {
-    if (!st || (!st->menu_visible && !st->lut_drawer_open) || !zvp_input_is_dial_keycode(keycode)) {
+    if (!st || !zvp_input_is_dial_keycode(keycode)) {
+        return ZVP_ACT_NONE;
+    }
+    if (!st->menu_visible && !st->lut_drawer_open) {
+#if ZVP_FEAT_POSE_GUIDE
+        if (delta != 0 && st->pose_active && st->pose_param_fade_enabled &&
+            !st->playback_active && !st->native_ui_open && !st->mode_dial_visible) {
+            __atomic_add_fetch(&st->pose_param_adjust_seq, 1u, __ATOMIC_RELEASE);
+        }
+#endif
         return ZVP_ACT_NONE;
     }
     if (delta > 0) {

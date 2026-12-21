@@ -163,11 +163,11 @@ void zvp_ui_build(zvp_ui_t *ui)
     }
 
     static const char *const k_tab_labels[ZVP_PAGE_COUNT] = {
-        ZVP_TR("显示", "Display", "Màn", "表示", "จอภาพ"),
-        ZVP_TR("影像", "Image", "Ảnh", "画質", "ภาพ"),
-        ZVP_TR("工具", "Tools", "Công", "ツール", "เครื่องมือ"),
-        ZVP_TR("操控", "Control", "Phím", "操作", "ควบคุม"),
-        ZVP_TR("系统", "System", "Hệ", "システム", "ระบบ"),
+        ZVP_TR("显示", "Display", "Màn", "表示", "จอภาพ", "Layar"),
+        ZVP_TR("影像", "Image", "Ảnh", "画質", "ภาพ", "Foto"),
+        ZVP_TR("工具", "Tools", "Công", "ツール", "เครื่องมือ", "Alat"),
+        ZVP_TR("操控", "Control", "Phím", "操作", "ควบคุม", "Kontrol"),
+        ZVP_TR("系统", "System", "Hệ", "システム", "ระบบ", "Sistem"),
     };
 
     s_submode = false;
@@ -674,14 +674,17 @@ void zvp_ui_sync_overlay(zvp_ui_t *ui)
                                   ZVP_FBRK_HUD_X, ZVP_FBRK_HUD_Y,
                                   ZVP_FBRK_HUD_W, ZVP_FBRK_HUD_H);
 #if ZVP_FEAT_POSE_GUIDE
-        bool show_pose_picker = zvp_ui_pose_picker_is_open(show_pose);
-        zvp_input_set_extra_float(&rt->input, 4u, show_pose,
+        /* 零浮窗纯净取景态：拍摄界面不占任何触控热区（slots 4..6 全关），同步输入接管标志 */
+        zvp_input_set_pose_runtime_flags(&rt->input, show_pose,
+                                         rt->pose.cfg.rocker_switch != 0u,
+                                         rt->pose.cfg.param_fade != 0u);
+        zvp_input_set_extra_float(&rt->input, 4u, false,
                                   ZVP_POSE_TOP_BAR_X, ZVP_POSE_TOP_BAR_Y,
                                   ZVP_POSE_TOP_BAR_W, ZVP_POSE_TOP_BAR_H);
-        zvp_input_set_extra_float(&rt->input, 5u, show_pose,
+        zvp_input_set_extra_float(&rt->input, 5u, false,
                                   ZVP_POSE_BOT_BAR_X, ZVP_POSE_BOT_BAR_Y,
                                   ZVP_POSE_BOT_BAR_W, ZVP_POSE_BOT_BAR_H);
-        zvp_input_set_extra_float(&rt->input, 6u, show_pose_picker,
+        zvp_input_set_extra_float(&rt->input, 6u, false,
                                   ZVP_POSE_PICKER_X, ZVP_POSE_PICKER_Y,
                                   ZVP_POSE_PICKER_W, ZVP_POSE_PICKER_H);
 #endif
@@ -704,7 +707,9 @@ void zvp_ui_sync_overlay(zvp_ui_t *ui)
                                   ZVP_FBRK_HUD_X, ZVP_FBRK_HUD_Y,
                                   ZVP_FBRK_HUD_W, ZVP_FBRK_HUD_H);
 #if ZVP_FEAT_POSE_GUIDE
-        (void)zvp_ui_pose_picker_is_open(false);
+        zvp_input_set_pose_runtime_flags(&rt->input, false,
+                                         rt->pose.cfg.rocker_switch != 0u,
+                                         rt->pose.cfg.param_fade != 0u);
         zvp_input_set_extra_float(&rt->input, 4u, false,
                                   ZVP_POSE_TOP_BAR_X, ZVP_POSE_TOP_BAR_Y,
                                   ZVP_POSE_TOP_BAR_W, ZVP_POSE_TOP_BAR_H);
@@ -921,6 +926,9 @@ void zvp_ui_reset_state(zvp_ui_t *ui)
 #endif
 #if ZVP_FEAT_ASPECT
     zvp_ui_aspect_workbench_reset_state();
+#endif
+#if ZVP_FEAT_FILE_SHARE
+    zvp_ui_share_reset_state();
 #endif
     if (ui) {
         zvp_ui_page_t def_page = default_vis_page();

@@ -1793,11 +1793,12 @@ int zvp_bridge_init_pose_ops(zvp_pose_platform_ops_t *out_ops)
     }
     memset(out_ops, 0, sizeof(*out_ops));
 #if !defined(ZVP_HOST_TEST)
-    out_ops->scan_sd_poses      = zvp_hal_scan_sd_poses;
-    out_ops->read_sd_range      = zvp_hal_read_sd_range;
-    out_ops->is_dexp_active     = pose_plat_is_dexp_active;
-    out_ops->is_movie_recording = zvp_hal_is_movie_recording;
-    out_ops->alloc              = pose_plat_alloc;
+    out_ops->scan_sd_poses         = zvp_hal_scan_sd_poses;
+    out_ops->read_sd_range         = zvp_hal_read_sd_range;
+    out_ops->is_dexp_active        = pose_plat_is_dexp_active;
+    out_ops->is_movie_recording    = zvp_hal_is_movie_recording;
+    out_ops->read_orientation_exif = zvp_hal_read_camera_orientation;
+    out_ops->alloc                 = pose_plat_alloc;
     out_ops->free            = pose_plat_free;
     out_ops->before_buf_free = zvp_ui_pose_overlay_detach;
     out_ops->log_msg         = pose_plat_log;

@@ -130,4 +130,9 @@ int   zvp_hal_mwrap_bk_write(int bkid, const void *buf);
 int   zvp_hal_bkup_read(int bkid, void *buf);
 int   zvp_hal_bkup_write(int bkid, const void *buf);
 
+/* 重力朝向只读查询（InputService::getInputEventStatus(0x150702c0, 8)，零写入/零额外订阅）：
+ * 返回 EXIF 朝向码：1=横拍0°(手柄在右), 6=手柄朝下竖拍(CW 90°), 8=手柄朝上竖拍(CCW 90°)，
+ * 不可用/读取失败返回 0。 */
+uint8_t zvp_hal_read_camera_orientation(void);
+
 #endif /* ZVP_HAL_H */

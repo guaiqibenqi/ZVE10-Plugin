@@ -10,7 +10,7 @@
 
 #define ZVP_UI_HAS_DISPLAY (ZVP_FEAT_COLOR_CAL || ZVP_FEAT_ASPECT || ZVP_FEAT_POSE_GUIDE || ZVP_FEAT_PALETTE || ZVP_FEAT_PB_FOCUS)
 #define ZVP_UI_HAS_IMAGING (ZVP_FEAT_HIRES || ZVP_FEAT_SAFETY_SHUTTER || ZVP_FEAT_VIDEO_META || ZVP_FEAT_FILTER_LOG || ZVP_FEAT_REC_LOCK || ZVP_ENABLE_RAW14_PATCH || ZVP_ENABLE_AWB_PATCH)
-#define ZVP_UI_HAS_TOOLS   (ZVP_FEAT_FOCUS_BRACKET || ZVP_FEAT_FILM_BRACKET || ZVP_FEAT_DOUBLE_EXP || ZVP_FEAT_SOUND)
+#define ZVP_UI_HAS_TOOLS   (ZVP_FEAT_FOCUS_BRACKET || ZVP_FEAT_FILM_BRACKET || ZVP_FEAT_DOUBLE_EXP || ZVP_FEAT_SOUND || ZVP_FEAT_FILE_SHARE)
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -298,6 +298,12 @@ void      zvp_ui_dexp_reset_state(void);
 
 #if ZVP_FEAT_POSE_GUIDE
 void      zvp_ui_pose_overlay_build(zvp_ui_t *ui, lv_obj_t *scr);
+void      zvp_ui_pose_subpage_build(zvp_ui_t *ui, lv_obj_t *page,
+                                    void (*on_back)(zvp_ui_t *ui));
+void      zvp_ui_pose_subpage_show(zvp_ui_t *ui, zvp_runtime_t *rt, bool show);
+void      zvp_ui_pose_subpage_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt);
+bool      zvp_ui_pose_subpage_on_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t act_mask);
+lv_obj_t *zvp_ui_pose_subpage_initial_focus(void);
 void      zvp_ui_pose_bars_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt);
 void      zvp_ui_pose_toggle(zvp_ui_t *ui, zvp_runtime_t *rt, const char *src);
 bool      zvp_ui_pose_overlay_should_show(const zvp_ui_t *ui, const zvp_runtime_t *rt);
@@ -349,6 +355,17 @@ void zvp_ui_overlay_status_sync(zvp_ui_t *ui, bool show, const zvp_runtime_t *rt
 #if ZVP_FEAT_SOUND
 void zvp_ui_sound_trigger_step(int delta, const char *src);
 void zvp_ui_sound_trigger_play(const char *src);
+#endif
+
+#if ZVP_FEAT_FILE_SHARE
+void      zvp_ui_share_subpage_build(zvp_ui_t *ui, lv_obj_t *page,
+                                     void (*on_back)(zvp_ui_t *ui));
+void      zvp_ui_share_subpage_show(zvp_ui_t *ui, zvp_runtime_t *rt, bool show);
+void      zvp_ui_share_subpage_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt);
+bool      zvp_ui_share_subpage_on_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t act_mask);
+bool      zvp_ui_share_subpage_is_open(void);
+lv_obj_t *zvp_ui_share_subpage_initial_focus(void);
+void      zvp_ui_share_reset_state(void);
 #endif
 
 #ifdef __cplusplus

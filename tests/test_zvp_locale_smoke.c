@@ -104,6 +104,8 @@ int main(void)
 #elif defined(ZVP_LANG_TH)
     assert(strcmp(wifi.last_msg, "รอใช้งาน (2.4GHz เดิม)") == 0);
     assert(has_thai_utf8(wifi.last_msg));
+#elif defined(ZVP_LANG_ID)
+    assert(strcmp(wifi.last_msg, "Siaga (2.4GHz Bawaan)") == 0);
 #else
     assert(strcmp(wifi.last_msg, "Standby (Stock 2.4GHz)") == 0);
 #endif
@@ -125,9 +127,9 @@ int main(void)
     zvp_sound_scan(&sm);
     assert(sm.count >= 2u);
     assert(strcmp(sm.items[0].name,
-                  ZVP_TR("", "Built-in: Suha", "Có sẵn: Suha", "内蔵: Suha", "ในตัว: Suha")) == 0);
+                  ZVP_TR("", "Built-in: Suha", "Có sẵn: Suha", "内蔵: Suha", "ในตัว: Suha", "Bawaan: Suha")) == 0);
     assert(strcmp(sm.items[1].name,
-                  ZVP_TR("", "Built-in: BurstKing", "Có sẵn: BurstKing", "内蔵: BurstKing", "ในตัว: BurstKing")) == 0);
+                  ZVP_TR("", "Built-in: BurstKing", "Có sẵn: BurstKing", "内蔵: BurstKing", "ในตัว: BurstKing", "Bawaan: BurstKing")) == 0);
     assert_locale_text(sm.last_source_label);
 #endif
 
@@ -145,7 +147,7 @@ int main(void)
     zvp_lut_init(&lut, &lops);
     assert(strcmp(lut.look_names[0],
                   ZVP_TR("", "Filter OFF (Stock)", "Tắt lọc (màu gốc)",
-                         "フィルタ切 (純正)", "ปิดฟิลเตอร์ (เดิม)")) == 0);
+                         "フィルタ切 (純正)", "ปิดฟิลเตอร์ (เดิม)", "Filter OFF (Bawaan)")) == 0);
     assert_locale_text(lut.last_msg);
     assert(zvp_lut_load_bundle_and_cfg(&lut) == 0);
     assert_locale_text(lut.last_msg);
@@ -179,6 +181,8 @@ int main(void)
     assert(strcmp(zvp_zoom_func_label(ZVP_ZOOM_FUNC_LUT_DRAWER, ZVP_LABEL_JA), "フィルタドロワー") == 0);
     assert(strcmp(zvp_zoom_func_label(ZVP_ZOOM_FUNC_WB, ZVP_LABEL_TH), "ไวท์บาลานซ์") == 0);
     assert(strcmp(zvp_zoom_func_label(ZVP_ZOOM_FUNC_LUT_DRAWER, ZVP_LABEL_TH), "ลิ้นชักฟิลเตอร์") == 0);
+    assert(strcmp(zvp_zoom_func_label(ZVP_ZOOM_FUNC_WB, ZVP_LABEL_ID), "White Balance") == 0);
+    assert(strcmp(zvp_zoom_func_label(ZVP_ZOOM_FUNC_LUT_DRAWER, ZVP_LABEL_ID), "Laci Filter") == 0);
 
 #if ZVP_FEAT_PALETTE
     /* 7. Palette & UI i18n check */
@@ -187,13 +191,13 @@ int main(void)
     assert(!pal.enabled && pal.mode == ZVP_PALETTE_MODE_STYLE);
 #endif
     assert_locale_text(ZVP_TR("取景调色盘悬浮窗", "Live Color Pad", "Bảng chỉnh màu",
-                              "ライブカラーパッド", "พาเลตต์สีสด"));
-    assert_locale_text(ZVP_TR("调色盘", "Style", "Tông", "パレット", "โทนสี"));
-    assert_locale_text(ZVP_TR("白平衡", "WB", "WB", "WB", "WB"));
-    assert_locale_text(ZVP_TR("原厂", "Stock", "Gốc", "純正", "เดิม"));
-    assert_locale_text(ZVP_TR("收藏", "Fav", "Lưu", "お気に入り", "โปรด"));
-    assert_locale_text(ZVP_TR("已藏", "Saved", "Đã lưu", "登録済", "บันทึกแล้ว"));
-    assert_locale_text(ZVP_TR("重置", "Reset", "Đặt", "リセット", "รีเซ็ต"));
+                              "ライブカラーパッド", "พาเลตต์สีสด", "Palet Warna Langsung"));
+    assert_locale_text(ZVP_TR("调色盘", "Style", "Tông", "パレット", "โทนสี", "Gaya"));
+    assert_locale_text(ZVP_TR("白平衡", "WB", "WB", "WB", "WB", "WB"));
+    assert_locale_text(ZVP_TR("原厂", "Stock", "Gốc", "純正", "เดิม", "Bawaan"));
+    assert_locale_text(ZVP_TR("收藏", "Fav", "Lưu", "お気に入り", "โปรด", "Fav"));
+    assert_locale_text(ZVP_TR("已藏", "Saved", "Đã lưu", "登録済", "บันทึกแล้ว", "Tersmpn"));
+    assert_locale_text(ZVP_TR("重置", "Reset", "Đặt", "リセット", "รีเซ็ต", "Reset"));
 
     printf("[PASS] locale smoke tests passed\n");
     return 0;

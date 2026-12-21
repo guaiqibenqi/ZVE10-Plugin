@@ -54,43 +54,51 @@ jobs:
           - profile: FULL
             slug: full
             lang: zh
-            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF"
           - profile: FULL
             slug: full
             lang: en
-            lang_flags: "-DZVP_LANG_EN=ON -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+            lang_flags: "-DZVP_LANG_EN=ON -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF"
           - profile: FULL
             slug: full
             lang: vi
-            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=ON -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=ON -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF"
           - profile: FULL
             slug: full
             lang: ja
-            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=ON -DZVP_LANG_TH=OFF"
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=ON -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF"
           - profile: FULL
             slug: full
             lang: th
-            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=ON"
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=ON -DZVP_LANG_ID=OFF"
+          - profile: FULL
+            slug: full
+            lang: id
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=ON"
           - profile: LITE
             slug: lite
             lang: zh
-            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF"
           - profile: LITE
             slug: lite
             lang: en
-            lang_flags: "-DZVP_LANG_EN=ON -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+            lang_flags: "-DZVP_LANG_EN=ON -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF"
           - profile: LITE
             slug: lite
             lang: vi
-            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=ON -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=ON -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF"
           - profile: LITE
             slug: lite
             lang: ja
-            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=ON -DZVP_LANG_TH=OFF"
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=ON -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF"
           - profile: LITE
             slug: lite
             lang: th
-            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=ON"
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=ON -DZVP_LANG_ID=OFF"
+          - profile: LITE
+            slug: lite
+            lang: id
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=ON"
 
     steps:
       - name: Checkout repository
@@ -189,15 +197,15 @@ jobs:
           cat > ../release-notes.md <<'EOF'
           ## ZVE10-Plugin Prebuilt Binaries (Full & Lite)
 
-          - **Full (`full`)**: All 18 feature modules enabled (LUT V2/V1, Color Pad + Fn long-press, Color Cal, Aspect Mask, Pose Guide, Playback Focus Box, HiRes/OpenGate, Safety Shutter, Focus/Film Bracketing, Double Exposure, Video Metadata Sidecar, Filter Record, Custom Shutter Sound, Zoom Lever / Virtual Mode Dial, CN 5GHz Wi-Fi, Native Menu/Fn Touch).
-          - **Lite (`lite`)**: Core runtime + LUT (V2 & V1 bundles, left-edge swipe drawer, `Fn` key 100% stock passthrough) + Color Calibration / Monitor LUT + Native Menu/Fn Touch.
+          - **Full (`full`)**: All 20 feature modules enabled (LUT V2/V1, Color Pad + Fn long-press, Color Cal, Aspect Mask, Pose Guide, Playback Focus Box, HiRes/OpenGate, Safety Shutter, Focus/Film Bracketing, Double Exposure, Video Metadata Sidecar, Filter Record, Rec AWB/AE Lock, Custom Shutter Sound, Zoom Lever / Virtual Mode Dial, CN 5GHz Wi-Fi, Wireless File Share, Native Menu/Fn Touch).
+          - **Lite (`lite`)**: Core runtime + LUT (V2 & V1 bundles, left-edge swipe drawer, `Fn` key stock passthrough by default with optional Fn long-press filter toggle in Control page) + Color Calibration / Monitor LUT + Native Menu/Fn Touch.
           - Need a different combination? Use the **Actions -> Custom Plugin Build** workflow to build a custom `.so` directly in GitHub Actions.
 
           | Profile | Language | Size (bytes) | SHA256 (`libzve10plugin.so`) |
           | :---: | :---: | ---: | :--- |
           EOF
 
-          for key in full-zh full-en full-vi full-ja full-th lite-zh lite-en lite-vi lite-ja lite-th; do
+          for key in full-zh full-en full-vi full-ja full-th full-id lite-zh lite-en lite-vi lite-ja lite-th lite-id; do
             if [ -f "row-${key}.md" ]; then
               cat "row-${key}.md" >> ../release-notes.md
             fi
