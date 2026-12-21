@@ -226,6 +226,10 @@ bool zvp_key_remap_has_custom_any(const zvp_key_remap_cfg_t *cfg, zvp_remap_key_
 /* 菜单打开时是否仍允许该段动作触发（仅插件功能中的菜单类动作允许） */
 bool zvp_key_remap_action_allowed_in_menu(uint16_t act);
 
+/* 菜单打开时专用于菜单导航/既有行为的按键（方向键/中央键/MENU/回放/删除）：
+ * 即使被设为呼出键或配置了自定义动作，也不应拦截，保证上下左右导航不受影响。 */
+bool zvp_key_remap_menu_nav_key(zvp_remap_key_t key);
+
 #ifdef __cplusplus
 }
 #endif

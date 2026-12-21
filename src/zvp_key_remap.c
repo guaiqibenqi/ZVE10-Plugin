@@ -221,6 +221,23 @@ bool zvp_key_remap_has_custom_any(const zvp_key_remap_cfg_t *cfg, zvp_remap_key_
            zvp_ract_is_active(cfg->keys[key].long_act);
 }
 
+bool zvp_key_remap_menu_nav_key(zvp_remap_key_t key)
+{
+    switch (key) {
+    case ZVP_RK_UP:
+    case ZVP_RK_DOWN:
+    case ZVP_RK_LEFT:
+    case ZVP_RK_RIGHT:
+    case ZVP_RK_OK:
+    case ZVP_RK_MENU:
+    case ZVP_RK_PLAY:
+    case ZVP_RK_DELETE:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool zvp_key_remap_action_allowed_in_menu(uint16_t act)
 {
     /* 菜单打开时只允许菜单类/关闭类插件动作，原厂功能与滤镜开关等一律不触发 */
@@ -261,6 +278,13 @@ bool zvp_key_remap_process(zvp_key_remap_state_t *state,
         short_act = zvp_ract_stock(ZVP_RSF_MENU);
     }
     if (!zvp_ract_is_active(short_act) && !zvp_ract_is_active(long_act)) {
+        return false;
+    }
+    if (menu_visible && zvp_key_remap_menu_nav_key(key)) {
+        /* 菜单打开时方向键/中央键/MENU/回放/删除专职于菜单导航与既有行为，
+         * 即使被设为呼出键或配置了自定义动作也不接管（清掉可能残留的按下态）。 */
+        state->down[key] = false;
+        state->long_fired[key] = false;
         return false;
     }
     if (menu_visible && !zvp_key_remap_action_allowed_in_menu(short_act) &&

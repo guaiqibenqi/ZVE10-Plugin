@@ -276,7 +276,8 @@ void zvp_ui_build(zvp_ui_t *ui)
     lv_obj_set_size(ui->btn_close_pill, 94, 44);
     zvp_ui_style_m1_mini_btn(ui->btn_close_pill, ZVP_UI_TONE_NEUTRAL);
     lv_obj_add_event_cb(ui->btn_close_pill, on_close_pill_clicked, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *cl_lbl = zvp_ui_make_label(ui->btn_close_pill, "C1 ×", &zvp_font_zh18, ZVP_COLOR_WHITE);
+    /* 关闭按钮仅显示纯 ×（呼出键已可自定义，不再固定提示 C1） */
+    lv_obj_t *cl_lbl = zvp_ui_make_label(ui->btn_close_pill, "×", &zvp_font_zh24, ZVP_COLOR_WHITE);
     lv_obj_center(cl_lbl);
 
     /* Bento / 子页主体区 (0, 56, 640, 372) */

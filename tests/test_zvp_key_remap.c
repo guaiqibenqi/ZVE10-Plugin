@@ -144,6 +144,26 @@ int main(void)
         CHECK(zvp_key_remap_action_allowed_in_menu(menu), "toggle menu allowed in menu");
     }
 
+    /* --- 菜单打开时方向键等导航键不接管（即使被设为呼出键） --- */
+    {
+        zvp_key_remap_cfg_t cfg; zvp_key_remap_state_t st; zvp_remap_result_t r;
+        zvp_key_remap_reset(&cfg);
+        zvp_key_remap_set_menu_hotkey(&cfg, ZVP_RK_UP, false);
+        CHECK(zvp_key_remap_menu_nav_key(ZVP_RK_UP), "UP is menu nav key");
+        CHECK(!zvp_key_remap_menu_nav_key(ZVP_RK_C1), "C1 not menu nav key");
+        memset(&st, 0, sizeof(st));
+        CHECK(zvp_key_remap_process(&st, &cfg, ZVP_RK_UP, true, 100, 500, false, &r), "UP hotkey press outside menu");
+        CHECK(zvp_key_remap_process(&st, &cfg, ZVP_RK_UP, false, 150, 500, false, &r) && (r.act_mask & ZVP_ACT_TOGGLE_MENU), "UP hotkey toggles menu outside");
+        memset(&st, 0, sizeof(st));
+        CHECK(!zvp_key_remap_process(&st, &cfg, ZVP_RK_UP, true, 100, 500, true, &r), "UP not intercepted while menu open (navigation)");
+        CHECK(!zvp_key_remap_process(&st, &cfg, ZVP_RK_UP, false, 150, 500, true, &r), "UP release not intercepted while menu open");
+        /* C1 呼出键在菜单内仍可关闭菜单 */
+        zvp_key_remap_reset(&cfg);
+        memset(&st, 0, sizeof(st));
+        CHECK(zvp_key_remap_process(&st, &cfg, ZVP_RK_C1, true, 100, 500, true, &r), "C1 press taken in menu");
+        CHECK(zvp_key_remap_process(&st, &cfg, ZVP_RK_C1, false, 150, 500, true, &r) && (r.act_mask & ZVP_ACT_TOGGLE_MENU), "C1 short toggles menu while open");
+    }
+
     /* --- 支持性过滤 --- */
     CHECK(zvp_ract_stock_supported(ZVP_RSF_ISO), "ISO supported");
     CHECK(!zvp_ract_stock_supported(ZVP_RSF_METERING), "metering unsupported (no keycode)");
