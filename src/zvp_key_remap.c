@@ -109,7 +109,7 @@ void zvp_key_remap_set_menu_hotkey(zvp_key_remap_cfg_t *cfg,
     if (key == ZVP_RK_MENU && !is_long) return; /* MENU 短按固定原厂菜单，不可作为呼出键 */
     uint8_t old_key = cfg->menu_hotkey_key;
     bool old_long = cfg->menu_hotkey_long != 0u;
-    if ((int)old_key >= 0 && old_key < (uint8_t)ZVP_RK_COUNT &&
+    if (old_key < (uint8_t)ZVP_RK_COUNT &&
         !(old_key == (uint8_t)key && old_long == is_long)) {
         zvp_remap_entry_t *oe = &cfg->keys[old_key];
         uint16_t ha = menu_hotkey_action();
