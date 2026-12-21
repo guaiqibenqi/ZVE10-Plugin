@@ -1,0 +1,340 @@
+#include "zvp_key_remap.h"
+#include "zvp_abi.h"
+#include "zvp_core.h"
+#include <string.h>
+
+/* ---------------------------------------------------------------------------
+ * 可映射按键元数据
+ * ------------------------------------------------------------------------- */
+typedef struct {
+    uint32_t    keycode;      /* 主键码（用于匹配与重放） */
+    const char *zh;
+    const char *en;
+    const char *vi;
+    const char *ja;
+    const char *th;
+    const char *id;
+} zvp_rk_meta_t;
+
+static const zvp_rk_meta_t k_rk_meta[ZVP_RK_COUNT] = {
+    [ZVP_RK_C1]     = { ZVP_KEY_C1_DEFAULT, "C1 键",    "C1",          "C1",          "C1 キー",      "C1",           "C1" },
+    [ZVP_RK_FN]     = { ZVP_KEY_FN,         "Fn 键",    "Fn",          "Fn",          "Fn キー",      "Fn",           "Fn" },
+    [ZVP_RK_MENU]   = { ZVP_KEY_MENU,       "MENU 键",  "MENU",        "MENU",        "MENU キー",    "MENU",         "MENU" },
+    [ZVP_RK_PLAY]   = { ZVP_KEY_PLAY,       "回放键",   "Play",        "Phát",        "再生キー",     "Play",         "Putar" },
+    [ZVP_RK_DELETE] = { ZVP_KEY_DELETE,     "删除键",   "Delete",      "Xóa",         "削除キー",     "ลบ",           "Hapus" },
+    [ZVP_RK_OK]     = { ZVP_KEY_ENTER,      "中央键",   "Center",      "Giữa",        "中央キー",     "กลาง",         "Tengah" },
+    [ZVP_RK_UP]     = { ZVP_KEY_UP,         "方向键上", "Up",          "Lên",         "上キー",       "ขึ้น",         "Atas" },
+    [ZVP_RK_DOWN]   = { ZVP_KEY_DOWN,       "方向键下", "Down",        "Xuống",       "下キー",       "ลง",           "Bawah" },
+    [ZVP_RK_LEFT]   = { ZVP_KEY_LEFT,       "方向键左", "Left",        "Trái",        "左キー",       "ซ้าย",         "Kiri" },
+    [ZVP_RK_RIGHT]  = { ZVP_KEY_RIGHT,      "方向键右", "Right",       "Phải",        "右キー",       "ขวา",          "Kanan" },
+};
+
+/* ---------------------------------------------------------------------------
+ * 原厂功能 -> 原厂键码
+ * 直接重放对应物理键码即可触发相机原厂功能处理，无需占用虚拟槽。
+ * ------------------------------------------------------------------------- */
+static uint32_t stock_keycode(zvp_remap_stock_func_t f)
+{
+    switch (f) {
+    case ZVP_RSF_ISO:             return ZVP_KEY_ISO;
+    case ZVP_RSF_WB:              return ZVP_KEY_WB;
+    case ZVP_RSF_AEL:             return ZVP_KEY_AEL;
+    case ZVP_RSF_AF_MF:           return ZVP_KEY_AF_MF;
+    case ZVP_RSF_EXP_COMP:        return ZVP_KEY_EXP_COMP;
+    case ZVP_RSF_METERING:        return 0u; /* 无独立物理键，需虚拟槽；本版本不提供 */
+    case ZVP_RSF_DRIVE:           return ZVP_KEY_DRIVE;
+    case ZVP_RSF_CREATIVE_STYLE:  return 0u; /* 无独立物理键 */
+    case ZVP_RSF_PICTURE_PROFILE: return 0u;
+    case ZVP_RSF_FOCUS_MODE:      return 0u;
+    case ZVP_RSF_FOCUS_AREA:      return 0u;
+    case ZVP_RSF_PEAKING:         return ZVP_KEY_PEAKING;
+    case ZVP_RSF_ZEBRA:           return ZVP_KEY_ZEBRA;
+    case ZVP_RSF_EXP_FOCUS:       return ZVP_KEY_EXP_FOCUS;
+    case ZVP_RSF_DISP:            return ZVP_KEY_DISP;
+    case ZVP_RSF_PLAY:            return ZVP_KEY_PLAY;
+    case ZVP_RSF_MENU:            return ZVP_KEY_MENU;
+    case ZVP_RSF_DELETE:          return ZVP_KEY_DELETE;
+    default:                      return 0u;
+    }
+}
+
+/* 该原厂功能是否有可用键码（菜单里过滤掉不支持的项） */
+bool zvp_ract_stock_supported(zvp_remap_stock_func_t f)
+{
+    return stock_keycode(f) != 0u;
+}
+
+/* ---------------------------------------------------------------------------
+ * 基础 API
+ * ------------------------------------------------------------------------- */
+void zvp_key_remap_reset(zvp_key_remap_cfg_t *cfg)
+{
+    if (!cfg) return;
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->menu_hotkey_key = ZVP_REMAP_MENU_HOTKEY_DEFAULT;
+    /* MENU 键短按固定为原厂菜单，不可更改；长按默认也为原厂菜单（可自定义） */
+    cfg->keys[ZVP_RK_MENU].short_act = zvp_ract_stock(ZVP_RSF_MENU);
+    cfg->keys[ZVP_RK_MENU].long_act  = zvp_ract_stock(ZVP_RSF_MENU);
+}
+
+bool zvp_key_remap_key_from_keycode(uint32_t keycode, zvp_remap_key_t *out_key)
+{
+    if (!out_key) return false;
+    for (int i = 0; i < (int)ZVP_RK_COUNT; ++i) {
+        uint32_t kc = k_rk_meta[i].keycode;
+        if (keycode == kc) {
+            *out_key = (zvp_remap_key_t)i;
+            return true;
+        }
+    }
+    /* LEGACY 别名归一（部分 FW 版本上报旧键码） */
+    uint32_t legacy = 0u;
+    if (keycode == ZVP_KEY_LEGACY_MENU)        legacy = ZVP_KEY_MENU;
+    else if (keycode == ZVP_KEY_LEGACY_ENTER)  legacy = ZVP_KEY_ENTER;
+    else if (keycode == ZVP_KEY_LEGACY_UP ||
+             keycode == ZVP_KEY_LEGACY_DOWN ||
+             keycode == ZVP_KEY_LEGACY_LEFT ||
+             keycode == ZVP_KEY_LEGACY_RIGHT)  legacy = 0u; /* 方向键导航，不映射 */
+    if (legacy != 0u) {
+        for (int i = 0; i < (int)ZVP_RK_COUNT; ++i) {
+            if (k_rk_meta[i].keycode == legacy) {
+                *out_key = (zvp_remap_key_t)i;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+uint32_t zvp_key_remap_keycode(zvp_remap_key_t key)
+{
+    if ((int)key < 0 || (int)key >= (int)ZVP_RK_COUNT) return 0u;
+    return k_rk_meta[key].keycode;
+}
+
+uint16_t zvp_ract_stock(zvp_remap_stock_func_t func)
+{
+    return ZVP_RACT_MAKE(ZVP_RKIND_STOCK_FUNC, (uint8_t)func);
+}
+
+uint16_t zvp_ract_plugin(zvp_remap_plugin_func_t func)
+{
+    return ZVP_RACT_MAKE(ZVP_RKIND_PLUGIN, (uint8_t)func);
+}
+
+uint16_t zvp_ract_disable(void)
+{
+    return ZVP_RACT_MAKE(ZVP_RKIND_DISABLE, 0u);
+}
+
+bool zvp_ract_is_active(uint16_t act)
+{
+    return ZVP_RACT_KIND(act) != ZVP_RKIND_UNCHANGED;
+}
+
+uint32_t zvp_ract_stock_keycode(uint16_t act)
+{
+    if (ZVP_RACT_KIND(act) != ZVP_RKIND_STOCK_FUNC) return 0u;
+    return stock_keycode((zvp_remap_stock_func_t)ZVP_RACT_VAL(act));
+}
+
+uint32_t zvp_ract_plugin_mask(uint16_t act)
+{
+    if (ZVP_RACT_KIND(act) != ZVP_RKIND_PLUGIN) return 0u;
+    switch ((zvp_remap_plugin_func_t)ZVP_RACT_VAL(act)) {
+    case ZVP_RPF_TOGGLE_MENU:        return ZVP_ACT_TOGGLE_MENU;
+    case ZVP_RPF_LUT_DRAWER:         return ZVP_ACT_TOGGLE_LUT_DRAWER;
+    case ZVP_RPF_TOGGLE_PALETTE:     return ZVP_ACT_TOGGLE_PALETTE;
+    case ZVP_RPF_SAFETY_SHUTTER:     return ZVP_ACT_CYCLE_SAFETY_SHUTTER;
+    case ZVP_RPF_POSE_GUIDE:         return ZVP_ACT_CYCLE_POSE_GUIDE;
+    case ZVP_RPF_TOGGLE_POSE_GUIDE:  return ZVP_ACT_TOGGLE_POSE_GUIDE;
+    case ZVP_RPF_MODE_DIAL:          return ZVP_ACT_MODE_DIAL_W; /* 拨盘由 entry 特判展开 */
+    case ZVP_RPF_CLOSE_MENU:         return ZVP_ACT_CLOSE_MENU;
+    default:                         return 0u;
+    }
+}
+
+bool zvp_key_remap_has_custom_any(const zvp_key_remap_cfg_t *cfg, zvp_remap_key_t key)
+{
+    if (!cfg || (int)key < 0 || (int)key >= (int)ZVP_RK_COUNT) return false;
+    return zvp_ract_is_active(cfg->keys[key].short_act) ||
+           zvp_ract_is_active(cfg->keys[key].long_act);
+}
+
+bool zvp_key_remap_action_allowed_in_menu(uint16_t act)
+{
+    /* 菜单打开时只允许菜单类/关闭类插件动作，原厂功能与滤镜开关等一律不触发 */
+    if (ZVP_RACT_KIND(act) != ZVP_RKIND_PLUGIN) return false;
+    uint8_t v = ZVP_RACT_VAL(act);
+    return v == (uint8_t)ZVP_RPF_TOGGLE_MENU ||
+           v == (uint8_t)ZVP_RPF_CLOSE_MENU ||
+           v == (uint8_t)ZVP_RPF_TOGGLE_PALETTE;
+}
+
+/* ---------------------------------------------------------------------------
+ * 长短按状态机
+ *
+ * 语义：
+ *  - 若 short 与 long 都未配置 -> 返回 false（调用方走原逻辑）
+ *  - 按下：若菜单打开且该键不允许在菜单内触发 -> 返回 false（让导航键照常工作）
+ *  - 达到阈值：触发 long（若有），否则无动作但仍吞掉，避免漏短按
+ *  - 松手：若已触发 long -> 吞掉；否则触发 short
+ *  - 若只有 long 配置、短按松手 -> 吞掉（避免透传原厂功能）
+ * ------------------------------------------------------------------------- */
+bool zvp_key_remap_process(zvp_key_remap_state_t *state,
+                           const zvp_key_remap_cfg_t *cfg,
+                           zvp_remap_key_t key,
+                           bool is_press,
+                           uint64_t now_ms,
+                           uint32_t long_press_ms,
+                           bool menu_visible,
+                           zvp_remap_result_t *out)
+{
+    if (!state || !cfg || !out || (int)key < 0 || (int)key >= (int)ZVP_RK_COUNT) {
+        return false;
+    }
+    const zvp_remap_entry_t *e = &cfg->keys[key];
+    uint16_t short_act = e->short_act;
+    uint16_t long_act  = e->long_act;
+    if (!zvp_ract_is_active(short_act) && !zvp_ract_is_active(long_act)) {
+        return false;
+    }
+    if (menu_visible && !zvp_key_remap_action_allowed_in_menu(short_act) &&
+        !zvp_key_remap_action_allowed_in_menu(long_act)) {
+        return false;
+    }
+    if (long_press_ms == 0u) long_press_ms = ZVP_C1_LONG_PRESS_MS;
+
+    memset(out, 0, sizeof(*out));
+    bool *down = &state->down[key];
+    bool *fired = &state->long_fired[key];
+    uint64_t *press_ms = &state->press_ms[key];
+
+    if (is_press) {
+        if (!*down) {
+            *down = true;
+            *fired = false;
+            *press_ms = now_ms;
+            out->consumed = true;
+            return true;
+        }
+        if (!*fired && (now_ms - *press_ms) >= long_press_ms) {
+            *fired = true;
+            if (zvp_ract_is_active(long_act)) {
+                out->act_mask    = zvp_ract_plugin_mask(long_act);
+                out->replay_keycode = zvp_ract_stock_keycode(long_act);
+                out->consumed = true;
+            } else {
+                /* 只配了 short：长按不触发，吞掉避免误触原厂 */
+                out->consumed = true;
+            }
+            return true;
+        }
+        out->consumed = true;
+        return true;
+    }
+
+    /* release */
+    if (!*down) {
+        return false;
+    }
+    bool was_fired = *fired;
+    uint64_t held = now_ms - *press_ms;
+    *down = false;
+    *fired = false;
+    out->consumed = true;
+
+    if (was_fired || held >= long_press_ms) {
+        /* 长按已在 press 阶段触发过，或这里才刚过阈值 */
+        if (!was_fired && zvp_ract_is_active(long_act)) {
+            out->act_mask       = zvp_ract_plugin_mask(long_act);
+            out->replay_keycode = zvp_ract_stock_keycode(long_act);
+        }
+        return true;
+    }
+    /* 短按 */
+    if (zvp_ract_is_active(short_act)) {
+        out->act_mask       = zvp_ract_plugin_mask(short_act);
+        out->replay_keycode = zvp_ract_stock_keycode(short_act);
+    }
+    return true;
+}
+
+/* ---------------------------------------------------------------------------
+ * 名称
+ * ------------------------------------------------------------------------- */
+/* 与 zvp_label_lang_t 对齐：EN=0, ZH=1, VI=2, JA=3, TH=4, ID=5 */
+static const char *pick_lang(int lang, const char *zh, const char *en,
+                             const char *vi, const char *ja, const char *th,
+                             const char *id)
+{
+    switch (lang) {
+    case 0: return en; /* ZVP_LABEL_EN */
+    case 2: return vi;
+    case 3: return ja;
+    case 4: return th;
+    case 5: return id;
+    case 1:
+    default: return zh;
+    }
+}
+
+const char *zvp_remap_key_label(zvp_remap_key_t key, int lang)
+{
+    if ((int)key < 0 || (int)key >= (int)ZVP_RK_COUNT) return "?";
+    const zvp_rk_meta_t *m = &k_rk_meta[key];
+    return pick_lang(lang, m->zh, m->en, m->vi, m->ja, m->th, m->id);
+}
+
+const char *zvp_stock_func_label(zvp_remap_stock_func_t func, int lang)
+{
+    switch (func) {
+    case ZVP_RSF_ISO:             return pick_lang(lang,"ISO","ISO","ISO","ISO","ISO","ISO");
+    case ZVP_RSF_WB:              return pick_lang(lang,"白平衡","White Balance","Cân bằng trắng","ホワイトバランス","ไวท์บาลานซ์","Keseimbangan Putih");
+    case ZVP_RSF_AEL:             return pick_lang(lang,"AE 锁定","AEL","Khóa AE","AEロック","ล็อก AE","Kunci AE");
+    case ZVP_RSF_AF_MF:           return pick_lang(lang,"AF·MF 切换","AF/MF","AF/MF","AF/MF切替","สลับ AF/MF","Alih AF/MF");
+    case ZVP_RSF_EXP_COMP:        return pick_lang(lang,"曝光补偿","Exp Comp","Bù phơi sáng","露出補正","ชดเชยแสง","Komp. Eksposur");
+    case ZVP_RSF_METERING:        return pick_lang(lang,"测光模式","Metering","Đo sáng","測光モード","การวัดแสง","Mode Metering");
+    case ZVP_RSF_DRIVE:           return pick_lang(lang,"驱动模式","Drive","Chế độ chụp","ドライブ","โหมดขับเคลื่อน","Mode Drive");
+    case ZVP_RSF_CREATIVE_STYLE:  return pick_lang(lang,"创意风格","Creative Style","Phong cách","クリエイティブ","สไตล์สร้างสรรค์","Gaya Kreatif");
+    case ZVP_RSF_PICTURE_PROFILE: return pick_lang(lang,"图像配置","Picture Profile","Cấu hình ảnh","ピクチャプロファイル","โปรไฟล์ภาพ","Profil Gambar");
+    case ZVP_RSF_FOCUS_MODE:      return pick_lang(lang,"对焦模式","Focus Mode","Chế độ lấy nét","フォーカスモード","โหมดโฟกัส","Mode Fokus");
+    case ZVP_RSF_FOCUS_AREA:      return pick_lang(lang,"对焦区域","Focus Area","Vùng lấy nét","フォーカスエリア","พื้นที่โฟกัส","Area Fokus");
+    case ZVP_RSF_PEAKING:         return pick_lang(lang,"峰值对焦","Peaking","Viền nét","ピーキング","พีคกิ้ง","Peaking");
+    case ZVP_RSF_ZEBRA:           return pick_lang(lang,"斑马纹","Zebra","Sọc zebra","ゼブラ","ลายม้าลาย","Zebra");
+    case ZVP_RSF_EXP_FOCUS:       return pick_lang(lang,"放大对焦","Focus Magnifier","Phóng đại","ピント拡大","ขยายโฟกัส","Perbesar Fokus");
+    case ZVP_RSF_DISP:            return pick_lang(lang,"显示切换","DISP","DISP","表示切替","เปลี่ยนการแสดง","DISP");
+    case ZVP_RSF_PLAY:            return pick_lang(lang,"回放","Playback","Phát lại","再生","เล่นย้อนกลับ","Putar");
+    case ZVP_RSF_MENU:            return pick_lang(lang,"原厂菜单","Stock Menu","Menu gốc","純正メニュー","เมนูเดิม","Menu Asli");
+    case ZVP_RSF_DELETE:          return pick_lang(lang,"删除","Delete","Xóa","削除","ลบ","Hapus");
+    default:                      return "?";
+    }
+}
+
+const char *zvp_plugin_func_label(zvp_remap_plugin_func_t func, int lang)
+{
+    switch (func) {
+    case ZVP_RPF_TOGGLE_MENU:       return pick_lang(lang,"开关插件菜单","Toggle menu","Mở/tắt menu","メニュー切替","สลับเมนู","Alih Menu");
+    case ZVP_RPF_LUT_DRAWER:        return pick_lang(lang,"滤镜抽屉","LUT drawer","Ngăn filter","LUTドロワー","ลิ้นชักฟิลเตอร์","Laci LUT");
+    case ZVP_RPF_TOGGLE_PALETTE:    return pick_lang(lang,"调色盘","Palette","Bảng màu","パレット","พาเลตต์","Palet");
+    case ZVP_RPF_SAFETY_SHUTTER:    return pick_lang(lang,"安全快门","Safety shutter","Shutter an toàn","セーフティシャッター","ชัตเตอร์ปลอดภัย","Rana Aman");
+    case ZVP_RPF_POSE_GUIDE:        return pick_lang(lang,"姿势引导","Pose guide","Hướng dẫn tạo dáng","ポーズガイド","ไกด์ท่าโพส","Panduan Pose");
+    case ZVP_RPF_TOGGLE_POSE_GUIDE: return pick_lang(lang,"开关姿势引导","Toggle pose","Bật/tắt pose","ポーズ切替","สลับไกด์ท่า","Alih Pose");
+    case ZVP_RPF_MODE_DIAL:         return pick_lang(lang,"模式拨盘","Mode dial","Chế độ","モードダイヤル","หมุนโหมด","Dial Mode");
+    case ZVP_RPF_CLOSE_MENU:        return pick_lang(lang,"关闭菜单","Close menu","Đóng menu","メニュー閉じる","ปิดเมนู","Tutup Menu");
+    default:                        return "?";
+    }
+}
+
+const char *zvp_ract_label(uint16_t act, int lang)
+{
+    uint8_t kind = ZVP_RACT_KIND(act);
+    uint8_t val  = ZVP_RACT_VAL(act);
+    switch (kind) {
+    case ZVP_RKIND_UNCHANGED: return pick_lang(lang,"原厂默认","Stock","Mặc định","純正既定","ค่าเดิม","Bawaan");
+    case ZVP_RKIND_DISABLE:   return pick_lang(lang,"禁用","Disable","Tắt","無効","ปิด","Nonaktif");
+    case ZVP_RKIND_STOCK_FUNC:return zvp_stock_func_label((zvp_remap_stock_func_t)val, lang);
+    case ZVP_RKIND_PLUGIN:    return zvp_plugin_func_label((zvp_remap_plugin_func_t)val, lang);
+    default:                  return "?";
+    }
+}

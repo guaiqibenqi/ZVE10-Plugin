@@ -218,6 +218,7 @@ extern const zvp_ui_page_ops_t g_zvp_ui_page_tools;
 #endif
 extern const zvp_ui_page_ops_t g_zvp_ui_page_control;
 extern const zvp_ui_page_ops_t g_zvp_ui_page_system;
+extern const zvp_ui_page_ops_t g_zvp_ui_page_keymap; /* 新增独立页：自定义按键 */
 
 /* 二级子页与透明工作台接口 */
 #if ZVP_FEAT_SAFETY_SHUTTER

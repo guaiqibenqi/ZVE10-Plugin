@@ -288,6 +288,7 @@ typedef enum {
     ZVP_PAGE_TOOLS,
     ZVP_PAGE_CONTROL,
     ZVP_PAGE_SYSTEM,
+    ZVP_PAGE_KEYMAP, /* 新增独立页「自定义按键」：追加在原五页之后，不改动原页面排布与顺序 */
     ZVP_PAGE_COUNT
 } zvp_ui_page_t;
 
