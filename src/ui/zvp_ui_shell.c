@@ -26,8 +26,8 @@ static const zvp_ui_page_ops_t *const k_page_ops[ZVP_PAGE_COUNT] = {
     NULL,
 #endif
     &g_zvp_ui_page_control,
-    &g_zvp_ui_page_keymap,
     &g_zvp_ui_page_system,
+    &g_zvp_ui_page_keymap,
 };
 
 static bool s_submode = false;
@@ -168,8 +168,8 @@ void zvp_ui_build(zvp_ui_t *ui)
         ZVP_TR("影像", "Image", "Ảnh", "画質", "ภาพ"),
         ZVP_TR("工具", "Tools", "Công", "ツール", "เครื่องมือ"),
         ZVP_TR("操控", "Control", "Phím", "操作", "ควบคุม"),
-        ZVP_TR("按键", "Keys", "Phím", "キー", "ปุ่ม"),
         ZVP_TR("系统", "System", "Hệ", "システム", "ระบบ"),
+        ZVP_TR("按键", "Keys", "Phím", "キー", "ปุ่ม"),
     };
 
     s_submode = false;
@@ -219,10 +219,11 @@ void zvp_ui_build(zvp_ui_t *ui)
     int tab_w = (s_vis_page_cnt <= 3) ? 140 : ((s_vis_page_cnt == 4) ? 120 : 100);
     int tab_step = (s_vis_page_cnt <= 3) ? 148 : ((s_vis_page_cnt == 4) ? 124 : 102);
     if (s_vis_page_cnt >= 6) {
-        /* 6 个分类：压缩页签宽度，避免最后一个压住右上角 [C1 ×] 关闭按钮 */
-        tab_x0 = 8;
-        tab_w = 84;
-        tab_step = 86;
+        /* 原五页之后追加了独立页：仅此时压缩页签宽度，避免末页签压住右上角 [C1 ×] 关闭按钮；
+         * 可见页 ≤5 时完全沿用原厂 14 + i*102 / 100×48 排布。 */
+        tab_x0 = 10;
+        tab_w = 82;
+        tab_step = 84;
     }
 
     for (int i = 0; i < (int)ZVP_PAGE_COUNT; ++i) {

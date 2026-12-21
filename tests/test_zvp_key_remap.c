@@ -20,6 +20,20 @@ int main(void)
     CHECK(!zvp_key_remap_key_from_keycode(ZVP_KEY_POWER, &k), "power key not remappable");
     CHECK(!zvp_key_remap_key_from_keycode(0x15010020u, &k), "shutter S1 not remappable");
     CHECK(!zvp_key_remap_key_from_keycode(ZVP_KEY_DIAL_TOP, &k), "dial not remappable");
+    CHECK(!zvp_key_remap_key_from_keycode(ZVP_KEY_ISO, &k), "ISO function code is not a physical key");
+    CHECK(zvp_key_remap_key_from_keycode(ZVP_KEY_C1_DEFAULT, &k) && k == ZVP_RK_C1, "C1 keycode");
+    CHECK(zvp_key_remap_key_from_keycode(ZVP_KEY_ENTER, &k) && k == ZVP_RK_OK, "center OK keycode");
+
+    /* --- 默认配置：MENU 短按固定原厂菜单，呼出键默认 C1 --- */
+    {
+        zvp_key_remap_cfg_t d;
+        zvp_key_remap_reset(&d);
+        CHECK(ZVP_RACT_KIND(d.keys[ZVP_RK_MENU].short_act) == ZVP_RKIND_STOCK_FUNC, "MENU short fixed to stock func");
+        CHECK(zvp_ract_stock_keycode(d.keys[ZVP_RK_MENU].short_act) == ZVP_KEY_MENU, "MENU short replays stock MENU");
+        CHECK(zvp_ract_stock_keycode(d.keys[ZVP_RK_MENU].long_act) == ZVP_KEY_MENU, "MENU long default replay stock MENU");
+        CHECK(d.menu_hotkey_key == ZVP_REMAP_MENU_HOTKEY_DEFAULT, "menu hotkey default is C1 legacy");
+        CHECK(d.keys[ZVP_RK_C1].short_act == ZVP_RACT_DEFAULT && d.keys[ZVP_RK_C1].long_act == ZVP_RACT_DEFAULT, "C1 default unchanged");
+    }
 
     /* --- 动作编码 --- */
     uint16_t iso = zvp_ract_stock(ZVP_RSF_ISO);
@@ -42,11 +56,11 @@ int main(void)
         zvp_key_remap_cfg_t cfg; zvp_key_remap_state_t st; zvp_remap_result_t r;
         memset(&st, 0, sizeof(st));
         zvp_key_remap_reset(&cfg);
-        cfg.keys[ZVP_RK_ISO].short_act = iso;   /* ISO 键短按 -> ISO 功能(重放 ISO 键码) */
+        cfg.keys[ZVP_RK_C1].short_act = iso;   /* ISO 键短按 -> ISO 功能(重放 ISO 键码) */
 
-        CHECK(zvp_key_remap_process(&st, &cfg, ZVP_RK_ISO, true, 1000, 500, false, &r), "short press down taken");
+        CHECK(zvp_key_remap_process(&st, &cfg, ZVP_RK_C1, true, 1000, 500, false, &r), "short press down taken");
         CHECK(r.consumed && r.replay_keycode == 0u, "down consumed, no replay yet");
-        CHECK(zvp_key_remap_process(&st, &cfg, ZVP_RK_ISO, false, 1100, 500, false, &r), "short release taken");
+        CHECK(zvp_key_remap_process(&st, &cfg, ZVP_RK_C1, false, 1100, 500, false, &r), "short release taken");
         CHECK(r.replay_keycode == ZVP_KEY_ISO, "short release replays ISO");
         CHECK(r.act_mask == 0u, "short release no plugin mask");
     }
@@ -84,8 +98,8 @@ int main(void)
         zvp_key_remap_cfg_t cfg; zvp_key_remap_state_t st; zvp_remap_result_t r;
         memset(&st, 0, sizeof(st));
         zvp_key_remap_reset(&cfg);
-        CHECK(!zvp_key_remap_has_custom_any(&cfg, ZVP_RK_WB), "no custom any");
-        CHECK(!zvp_key_remap_process(&st, &cfg, ZVP_RK_WB, true, 0, 500, false, &r), "unconfigured press not taken");
+        CHECK(!zvp_key_remap_has_custom_any(&cfg, ZVP_RK_RIGHT), "no custom any");
+        CHECK(!zvp_key_remap_process(&st, &cfg, ZVP_RK_RIGHT, true, 0, 500, false, &r), "unconfigured press not taken");
     }
 
     /* --- 菜单内过滤：原厂功能键在菜单打开时不接管 --- */
@@ -93,8 +107,8 @@ int main(void)
         zvp_key_remap_cfg_t cfg; zvp_key_remap_state_t st; zvp_remap_result_t r;
         memset(&st, 0, sizeof(st));
         zvp_key_remap_reset(&cfg);
-        cfg.keys[ZVP_RK_ISO].short_act = iso;
-        CHECK(!zvp_key_remap_process(&st, &cfg, ZVP_RK_ISO, true, 0, 500, true, &r), "stock func blocked in menu");
+        cfg.keys[ZVP_RK_C1].short_act = iso;
+        CHECK(!zvp_key_remap_process(&st, &cfg, ZVP_RK_C1, true, 0, 500, true, &r), "stock func blocked in menu");
         cfg.keys[ZVP_RK_MENU].short_act = menu;
         CHECK(zvp_key_remap_action_allowed_in_menu(menu), "toggle menu allowed in menu");
     }

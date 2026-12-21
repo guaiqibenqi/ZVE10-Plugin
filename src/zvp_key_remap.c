@@ -16,24 +16,16 @@ typedef struct {
 } zvp_rk_meta_t;
 
 static const zvp_rk_meta_t k_rk_meta[ZVP_RK_COUNT] = {
-    [ZVP_RK_MENU]      = { ZVP_KEY_MENU,       "MENU 键",  "MENU",       "MENU",       "MENU キー",   "MENU" },
-    [ZVP_RK_PLAY]      = { ZVP_KEY_PLAY,       "PLAY 键",  "Play",       "Phát",       "再生キー",    "Play" },
-    [ZVP_RK_DISP]      = { ZVP_KEY_DISP,       "DISP 键",  "DISP",       "DISP",       "DISP キー",   "DISP" },
-    [ZVP_RK_DELETE]    = { ZVP_KEY_DELETE,     "删除键",   "Delete",     "Xóa",        "削除キー",    "ลบ" },
-    [ZVP_RK_FN]        = { ZVP_KEY_FN,         "Fn 键",    "Fn",         "Fn",         "Fn キー",     "Fn" },
-    [ZVP_RK_C1]        = { ZVP_KEY_C1_DEFAULT, "C1 键",    "C1",         "C1",         "C1 キー",     "C1" },
-    [ZVP_RK_AF_MF]     = { ZVP_KEY_AF_MF,      "AF/MF 键", "AF/MF",      "AF/MF",      "AF/MF キー",  "AF/MF" },
-    [ZVP_RK_AEL]       = { ZVP_KEY_AEL,        "AEL 键",   "AEL",        "AEL",        "AEL キー",    "AEL" },
-    [ZVP_RK_EXP_COMP]  = { ZVP_KEY_EXP_COMP,   "曝光补偿", "Exp Comp",   "Bù phơi sáng","露出補正",    "ชดเชยแสง" },
-    [ZVP_RK_ISO]       = { ZVP_KEY_ISO,        "ISO 键",   "ISO",        "ISO",        "ISO キー",    "ISO" },
-    [ZVP_RK_WB]        = { ZVP_KEY_WB,         "白平衡键", "White Bal.", "Cân bằng trắng", "WB キー", "ไวท์บาลานซ์" },
-    [ZVP_RK_DRIVE]     = { ZVP_KEY_DRIVE,      "驱动模式", "Drive",      "Chế độ chụp", "ドライブ",    "โหมดขับเคลื่อน" },
-    [ZVP_RK_EXP_FOCUS] = { ZVP_KEY_EXP_FOCUS,  "放大对焦", "Focus Mag.", "Phóng đại",  "ピント拡大",  "ขยายโฟกัส" },
-    [ZVP_RK_PEAKING]   = { ZVP_KEY_PEAKING,    "峰值对焦", "Peaking",    "Viền nét",   "ピーキング",  "พีคกิ้ง" },
-    [ZVP_RK_ZEBRA]     = { ZVP_KEY_ZEBRA,      "斑马纹",   "Zebra",      "Sọc zebra",  "ゼブラ",      "ลายม้าลาย" },
-    [ZVP_RK_ENTER]     = { ZVP_KEY_ENTER,      "OK 键",    "OK",         "OK",         "OK キー",     "OK" },
-    [ZVP_RK_ZOOM_W]    = { ZVP_KEY_ZOOM_W,     "变焦 W 端","Zoom W",     "Zoom W",     "ズーム W",    "ซูม W" },
-    [ZVP_RK_ZOOM_T]    = { ZVP_KEY_ZOOM_T,     "变焦 T 端","Zoom T",     "Zoom T",     "ズーム T",    "ซูม T" },
+    [ZVP_RK_C1]     = { ZVP_KEY_C1_DEFAULT, "C1 键",    "C1",          "C1",          "C1 キー",      "C1" },
+    [ZVP_RK_FN]     = { ZVP_KEY_FN,         "Fn 键",    "Fn",          "Fn",          "Fn キー",      "Fn" },
+    [ZVP_RK_MENU]   = { ZVP_KEY_MENU,       "MENU 键",  "MENU",        "MENU",        "MENU キー",    "MENU" },
+    [ZVP_RK_PLAY]   = { ZVP_KEY_PLAY,       "回放键",   "Play",        "Phát",        "再生キー",     "Play" },
+    [ZVP_RK_DELETE] = { ZVP_KEY_DELETE,     "删除键",   "Delete",      "Xóa",         "削除キー",     "ลบ" },
+    [ZVP_RK_OK]     = { ZVP_KEY_ENTER,      "中央键",   "Center",      "Giữa",        "中央キー",     "กลาง" },
+    [ZVP_RK_UP]     = { ZVP_KEY_UP,         "方向键上", "Up",          "Lên",         "上キー",       "ขึ้น" },
+    [ZVP_RK_DOWN]   = { ZVP_KEY_DOWN,       "方向键下", "Down",        "Xuống",       "下キー",       "ลง" },
+    [ZVP_RK_LEFT]   = { ZVP_KEY_LEFT,       "方向键左", "Left",        "Trái",        "左キー",       "ซ้าย" },
+    [ZVP_RK_RIGHT]  = { ZVP_KEY_RIGHT,      "方向键右", "Right",       "Phải",        "右キー",       "ขวา" },
 };
 
 /* ---------------------------------------------------------------------------
@@ -78,6 +70,10 @@ void zvp_key_remap_reset(zvp_key_remap_cfg_t *cfg)
 {
     if (!cfg) return;
     memset(cfg, 0, sizeof(*cfg));
+    cfg->menu_hotkey_key = ZVP_REMAP_MENU_HOTKEY_DEFAULT;
+    /* MENU 键短按固定为原厂菜单，不可更改；长按默认也为原厂菜单（可自定义） */
+    cfg->keys[ZVP_RK_MENU].short_act = zvp_ract_stock(ZVP_RSF_MENU);
+    cfg->keys[ZVP_RK_MENU].long_act  = zvp_ract_stock(ZVP_RSF_MENU);
 }
 
 bool zvp_key_remap_key_from_keycode(uint32_t keycode, zvp_remap_key_t *out_key)

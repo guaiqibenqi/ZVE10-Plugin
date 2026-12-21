@@ -160,10 +160,10 @@ static const zvp_boot_guard_ops_t s_bg_ops = {
 #define ZVP_PREFS_VERSION_V18 18u
 #define ZVP_PREFS_VERSION_V19 19u
 #define ZVP_PREFS_VERSION     19u
-#define ZVP_KEYREMAP_MAGIC    0xA3u
-/* 紧凑编码：高 4 位 kind, 低 4 位 val -> 还原为 ZVP_RACT_MAKE(kind, val) */
-#define ZVP_KEYREMAP_PACK(act)  ((uint8_t)(((ZVP_RACT_KIND(act) & 0xFu) << 4) | (ZVP_RACT_VAL(act) & 0xFu)))
-#define ZVP_KEYREMAP_UNPACK(b)  ((uint16_t)ZVP_RACT_MAKE(((b) >> 4) & 0xFu, (b) & 0xFu))
+#define ZVP_KEYREMAP_MAGIC    0xA4u /* v2 布局：实体键表 + 16 位动作 + 独立菜单呼出键 */
+#define ZVP_KEYREMAP_LO(a)    ((uint8_t)((uint16_t)(a) & 0xFFu))
+#define ZVP_KEYREMAP_HI(a)    ((uint8_t)(((uint16_t)(a) >> 8) & 0xFFu))
+#define ZVP_KEYREMAP_JOIN(lo, hi) ((uint16_t)((uint16_t)(lo) | ((uint16_t)(hi) << 8)))
 
 #ifndef ZVP_SOUND_NAME_LEN
 #define ZVP_SOUND_NAME_LEN 64u
@@ -656,18 +656,18 @@ typedef struct zvp_prefs_disk {
      * 保持 v18 文件总长不变且旧配置自动回落为默认关闭。 */
     uint8_t  temp_overlay_enabled; /* 0=关闭（缺省）, 1=开启 */
     uint8_t  temp_reserved[3];     /* [0]=awb_opt_enabled, [1..2]=保留对齐 */
-    /* --- v19 追加区：通用按键自定义（短按/长按）---
-     * [2*i]=第 i 键 short_act 低字节, [2*i+1]=long_act 低字节（ZVP_RACT_* 编码高字节恒为类型，
-     * 这里只存类型+值的紧凑编码：高 4 位 kind, 低 4 位 val；0x00=未改动）。
+    /* --- v19 追加区：通用按键自定义（短按/长按）+ 独立菜单呼出键 ---
+     * 每键 2 个动作 × 2 字节（小端 uint16，完整保留 kind+val，不再做 4bit 压缩）。
+     * reserved[0] = 插件菜单呼出键（zvp_remap_key_t，0xFF=默认 C1）；[1] = 0 短按 / 1 长按。
      * 最后 1 字节为启用魔数，缺省(0)时全部回落为原厂默认，保证旧配置零行为变化。 */
-    uint8_t  keyremap[ZVP_RK_COUNT * 2];
-    uint8_t  keyremap_magic;       /* 0xA3 = 用户已配置（采信 keyremap[]） */
-    uint8_t  keyremap_reserved[3]; /* 对齐到 4 字节 */
+    uint8_t  keyremap[ZVP_RK_COUNT * 4];
+    uint8_t  keyremap_magic;       /* 0xA4 = 用户已配置（采信 keyremap[] 与 reserved[0..1]） */
+    uint8_t  keyremap_reserved[3]; /* [0]=menu_hotkey_key, [1]=menu_hotkey_long, [2]=保留 */
 } zvp_prefs_disk_t;
 
-/* v14=v13+8B, v15=v14+4B, v16=v15+8B, v17=v16+8B, v18=v17+4B, v19=v18+40B(18键×2+魔数1+对齐3) */
-_Static_assert(sizeof(zvp_prefs_disk_t) == sizeof(zvp_prefs_disk_v13_t) + 72u,
-               "v19 prefs must only append 40 bytes after the v18 layout");
+/* v14=v13+8B, v15=v14+4B, v16=v15+8B, v17=v16+8B, v18=v17+4B, v19=v18+44B(10键×4+魔数1+对齐3) */
+_Static_assert(sizeof(zvp_prefs_disk_t) == sizeof(zvp_prefs_disk_v13_t) + 76u,
+               "v19 prefs must only append 44 bytes after the v18 layout");
 
 static size_t prefs_expected_size_for_version(uint32_t version)
 {
@@ -685,11 +685,11 @@ static size_t prefs_expected_size_for_version(uint32_t version)
         case ZVP_PREFS_VERSION_V11: return sizeof(zvp_prefs_disk_v11_t);
         case ZVP_PREFS_VERSION_V12: return sizeof(zvp_prefs_disk_v12_t);
         case ZVP_PREFS_VERSION_V13: return sizeof(zvp_prefs_disk_v13_t);
-        case ZVP_PREFS_VERSION_V14: return sizeof(zvp_prefs_disk_t) - 24u;
-        case ZVP_PREFS_VERSION_V15: return sizeof(zvp_prefs_disk_t) - 20u;
-        case ZVP_PREFS_VERSION_V16: return sizeof(zvp_prefs_disk_t) - 12u;
-        case ZVP_PREFS_VERSION_V17: return sizeof(zvp_prefs_disk_t) - 44u; /* -40(v19) -4(v18) */
-        case ZVP_PREFS_VERSION_V18: return sizeof(zvp_prefs_disk_t) - 40u;
+        case ZVP_PREFS_VERSION_V14: return sizeof(zvp_prefs_disk_t) - 68u;
+        case ZVP_PREFS_VERSION_V15: return sizeof(zvp_prefs_disk_t) - 64u;
+        case ZVP_PREFS_VERSION_V16: return sizeof(zvp_prefs_disk_t) - 56u;
+        case ZVP_PREFS_VERSION_V17: return sizeof(zvp_prefs_disk_t) - 48u;
+        case ZVP_PREFS_VERSION_V18: return sizeof(zvp_prefs_disk_t) - 44u;
         case ZVP_PREFS_VERSION:     return sizeof(zvp_prefs_disk_t);
         default:                   return 0u;
     }
@@ -855,20 +855,23 @@ void zvp_runtime_save_prefs(void)
 #if ZVP_ENABLE_AWB_PATCH
     cfg.temp_reserved[0]     = g_rt.awb_opt_enabled ? 1u : 0u;
 #endif
-    /* v19: 通用按键自定义配置（紧凑编码）；无任何自定义时不写魔数，旧版本回落原厂默认 */
+    /* v19: 通用按键自定义配置（每键短/长按各 16 位）+ 插件菜单呼出键；无自定义时不写魔数 */
     {
         bool any = false;
         for (int i = 0; i < (int)ZVP_RK_COUNT; ++i) {
-            uint8_t s = ZVP_KEYREMAP_PACK(g_rt.input.remap_cfg.keys[i].short_act);
-            uint8_t l = ZVP_KEYREMAP_PACK(g_rt.input.remap_cfg.keys[i].long_act);
-            cfg.keyremap[i * 2]     = s;
-            cfg.keyremap[i * 2 + 1] = l;
+            uint16_t s = g_rt.input.remap_cfg.keys[i].short_act;
+            uint16_t l = g_rt.input.remap_cfg.keys[i].long_act;
+            cfg.keyremap[i * 4 + 0] = ZVP_KEYREMAP_LO(s);
+            cfg.keyremap[i * 4 + 1] = ZVP_KEYREMAP_HI(s);
+            cfg.keyremap[i * 4 + 2] = ZVP_KEYREMAP_LO(l);
+            cfg.keyremap[i * 4 + 3] = ZVP_KEYREMAP_HI(l);
             if (s != 0u || l != 0u) any = true;
         }
-        cfg.keyremap_magic = any ? ZVP_KEYREMAP_MAGIC : 0u;
-        cfg.keyremap_reserved[0] = 0u;
-        cfg.keyremap_reserved[1] = 0u;
+        cfg.keyremap_reserved[0] = g_rt.input.remap_cfg.menu_hotkey_key;
+        cfg.keyremap_reserved[1] = g_rt.input.remap_cfg.menu_hotkey_long ? 1u : 0u;
         cfg.keyremap_reserved[2] = 0u;
+        if (cfg.keyremap_reserved[0] != ZVP_REMAP_MENU_HOTKEY_DEFAULT) any = true;
+        cfg.keyremap_magic = any ? ZVP_KEYREMAP_MAGIC : 0u;
     }
 
     int fd = open(ZVP_PREFS_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -1593,10 +1596,24 @@ static void load_prefs_and_apply(void)
     zvp_key_remap_reset(&g_rt.input.remap_cfg);
     if (cfg.version >= ZVP_PREFS_VERSION && cfg.keyremap_magic == ZVP_KEYREMAP_MAGIC) {
         for (int i = 0; i < (int)ZVP_RK_COUNT; ++i) {
-            g_rt.input.remap_cfg.keys[i].short_act = ZVP_KEYREMAP_UNPACK(cfg.keyremap[i * 2]);
-            g_rt.input.remap_cfg.keys[i].long_act  = ZVP_KEYREMAP_UNPACK(cfg.keyremap[i * 2 + 1]);
+            g_rt.input.remap_cfg.keys[i].short_act =
+                ZVP_KEYREMAP_JOIN(cfg.keyremap[i * 4 + 0], cfg.keyremap[i * 4 + 1]);
+            g_rt.input.remap_cfg.keys[i].long_act =
+                ZVP_KEYREMAP_JOIN(cfg.keyremap[i * 4 + 2], cfg.keyremap[i * 4 + 3]);
+        }
+        uint8_t hk = cfg.keyremap_reserved[0];
+        if (hk < (uint8_t)ZVP_RK_COUNT) {
+            g_rt.input.remap_cfg.menu_hotkey_key = hk;
+            g_rt.input.remap_cfg.menu_hotkey_long = cfg.keyremap_reserved[1] ? 1u : 0u;
         }
     }
+    /* MENU 键短按固定为原厂菜单，不可被任何配置覆盖（仅长按可自定义） */
+    g_rt.input.remap_cfg.keys[ZVP_RK_MENU].short_act = zvp_ract_stock(ZVP_RSF_MENU);
+    /* 同步到输入状态机（供 zvp_input_process_key 的独立菜单呼出键分支使用） */
+    g_rt.input.menu_hotkey_key = g_rt.input.remap_cfg.menu_hotkey_key;
+    g_rt.input.menu_hotkey_long = g_rt.input.remap_cfg.menu_hotkey_long != 0u;
+    g_rt.input.mhk_is_down = false;
+    g_rt.input.mhk_long_fired = false;
 #if ZVP_FEAT_SOUND
     if ((g_rt.shutter_sound_enabled || g_rt.mini_widget_enabled) && !g_rt.sound.prepared) {
         (void)zvp_sound_prepare_current(&g_rt.sound);

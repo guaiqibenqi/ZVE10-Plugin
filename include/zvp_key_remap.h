@@ -45,28 +45,22 @@ extern "C" {
 
 /* ---------------------------------------------------------------------------
  * 可映射按键（逻辑槽）
- * 仅列举「非系统固定」且 ZV-E10 实际能收到事件的按键。顺序即菜单显示顺序。
+ * 仅列 ZV-E10 机身上实际存在的实体按键（不含电源/快门/模式拨盘/录像键等固定键，
+ * 也不含 ISO/WB/AEL/AF-MF 等只是「可分配功能」而非独立物理键的键码）。
+ * 变焦拨杆 W/T 由「操控」页「变焦拨杆功能」单独配置，不重复列入本表。
  * 值稳定，作为持久化字段下标，禁止插入/重排，只能在 COUNT 之前追加。
  * ------------------------------------------------------------------------- */
 typedef enum {
-    ZVP_RK_MENU = 0,        /* MENU 键 */
-    ZVP_RK_PLAY,            /* PLAY 回放键 */
-    ZVP_RK_DISP,            /* DISP 显示键 */
-    ZVP_RK_DELETE,          /* 删除键（原厂删除照片/短片） */
-    ZVP_RK_FN,              /* Fn 功能键 */
-    ZVP_RK_C1,              /* C1 自定义键 */
-    ZVP_RK_AF_MF,           /* AF/MF 切换键 */
-    ZVP_RK_AEL,             /* AEL 曝光锁定键 */
-    ZVP_RK_EXP_COMP,        /* 曝光补偿转盘/键 */
-    ZVP_RK_ISO,             /* ISO 键 */
-    ZVP_RK_WB,              /* 白平衡键 */
-    ZVP_RK_DRIVE,           /* 驱动模式键 */
-    ZVP_RK_EXP_FOCUS,       /* 放大对焦键 */
-    ZVP_RK_PEAKING,         /* 峰值对焦键 */
-    ZVP_RK_ZEBRA,           /* 斑马纹键 */
-    ZVP_RK_ENTER,           /* 方向键中心 OK */
-    ZVP_RK_ZOOM_W,          /* 变焦拨杆 W 端 */
-    ZVP_RK_ZOOM_T,          /* 变焦拨杆 T 端 */
+    ZVP_RK_C1 = 0,          /* C1 自定义键（机顶） */
+    ZVP_RK_FN,              /* Fn 键（背面） */
+    ZVP_RK_MENU,            /* MENU 键（短按固定原厂菜单，仅长按可自定义） */
+    ZVP_RK_PLAY,            /* 回放键（▶） */
+    ZVP_RK_DELETE,          /* 删除键（废纸篓） */
+    ZVP_RK_OK,              /* 控制拨轮中央键 */
+    ZVP_RK_UP,              /* 控制拨轮上方向按压 */
+    ZVP_RK_DOWN,            /* 控制拨轮下方向按压 */
+    ZVP_RK_LEFT,            /* 控制拨轮左方向按压 */
+    ZVP_RK_RIGHT,           /* 控制拨轮右方向按压 */
     ZVP_RK_COUNT
 } zvp_remap_key_t;
 
@@ -137,7 +131,13 @@ typedef struct {
 /* 全部可映射按键配置（持久化布局，逐项顺序与 zvp_remap_key_t 一致） */
 typedef struct {
     zvp_remap_entry_t keys[ZVP_RK_COUNT];
+    /* 插件菜单呼出键（独立设置）：哪个实体键 + 短按还是长按呼出。
+     * menu_hotkey_key == ZVP_REMAP_MENU_HOTKEY_DEFAULT(0xFF) 表示未自定义，沿用原 C1 唤醒逻辑。 */
+    uint8_t menu_hotkey_key;   /* zvp_remap_key_t；0xFF = 默认（C1，沿用 c1_mode） */
+    uint8_t menu_hotkey_long;  /* 0 = 短按呼出，1 = 长按呼出（仅 menu_hotkey_key != 0xFF 有效） */
 } zvp_key_remap_cfg_t;
+
+#define ZVP_REMAP_MENU_HOTKEY_DEFAULT 0xFFu
 
 /* ---------------------------------------------------------------------------
  * 处理结果：输入钩子拿到后决定如何执行
