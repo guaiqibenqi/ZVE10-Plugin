@@ -28,9 +28,19 @@ int main(void)
     {
         zvp_key_remap_cfg_t d;
         zvp_key_remap_reset(&d);
-        CHECK(ZVP_RACT_KIND(d.keys[ZVP_RK_MENU].short_act) == ZVP_RKIND_STOCK_FUNC, "MENU short fixed to stock func");
-        CHECK(zvp_ract_stock_keycode(d.keys[ZVP_RK_MENU].short_act) == ZVP_KEY_MENU, "MENU short replays stock MENU");
-        CHECK(zvp_ract_stock_keycode(d.keys[ZVP_RK_MENU].long_act) == ZVP_KEY_MENU, "MENU long default replay stock MENU");
+        CHECK(d.keys[ZVP_RK_MENU].short_act == ZVP_RACT_DEFAULT, "MENU short virtual-fixed (stored unchanged)");
+        CHECK(d.keys[ZVP_RK_MENU].long_act == ZVP_RACT_DEFAULT, "MENU long default unchanged");
+        CHECK(!zvp_key_remap_has_custom_any(&d, ZVP_RK_MENU), "MENU untouched by default (passes through)");
+        /* 配置 MENU 长按后：短按仍按原厂 MENU 重放（固定不可改） */
+        d.keys[ZVP_RK_MENU].long_act = zvp_ract_plugin(ZVP_RPF_TOGGLE_MENU);
+        {
+            zvp_key_remap_state_t st; zvp_remap_result_t r;
+            memset(&st, 0, sizeof(st));
+            CHECK(zvp_key_remap_has_custom_any(&d, ZVP_RK_MENU), "MENU intercepted once long configured");
+            CHECK(zvp_key_remap_process(&st, &d, ZVP_RK_MENU, true, 0, 500, false, &r), "MENU press taken");
+            CHECK(zvp_key_remap_process(&st, &d, ZVP_RK_MENU, false, 100, 500, false, &r), "MENU short release taken");
+            CHECK(r.replay_keycode == ZVP_KEY_MENU, "MENU short still replays stock MENU");
+        }
         CHECK(d.menu_hotkey_key == (uint8_t)ZVP_RK_C1 && d.menu_hotkey_long == 0u, "menu hotkey default is C1 short");
         CHECK(d.keys[ZVP_RK_C1].short_act == zvp_ract_plugin(ZVP_RPF_TOGGLE_MENU), "C1 short occupied by menu hotkey");
         CHECK(d.keys[ZVP_RK_C1].long_act == ZVP_RACT_DEFAULT, "C1 long default unchanged");

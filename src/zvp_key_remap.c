@@ -71,10 +71,9 @@ void zvp_key_remap_reset(zvp_key_remap_cfg_t *cfg)
 {
     if (!cfg) return;
     memset(cfg, 0, sizeof(*cfg));
-    /* MENU 键短按固定为原厂菜单，不可更改；长按默认也为原厂菜单（可自定义） */
-    cfg->keys[ZVP_RK_MENU].short_act = zvp_ract_stock(ZVP_RSF_MENU);
-    cfg->keys[ZVP_RK_MENU].long_act  = zvp_ract_stock(ZVP_RSF_MENU);
-    /* 默认插件菜单呼出键：C1 短按 */
+    /* 说明：MENU 短按固定为原厂菜单，不在配置中占用动作（未配置长按时整键原样透传原厂；
+     * 仅当用户配置了 MENU 长按才接管，并在短按时按原厂 MENU 重放）。见 process()。
+     * 默认插件菜单呼出键：C1 短按。 */
     cfg->menu_hotkey_key = (uint8_t)ZVP_RK_C1;
     cfg->menu_hotkey_long = 0u;
     zvp_key_remap_apply_menu_hotkey(cfg);
@@ -213,6 +212,11 @@ uint32_t zvp_ract_plugin_mask(uint16_t act)
 bool zvp_key_remap_has_custom_any(const zvp_key_remap_cfg_t *cfg, zvp_remap_key_t key)
 {
     if (!cfg || (int)key < 0 || (int)key >= (int)ZVP_RK_COUNT) return false;
+    if (key == ZVP_RK_MENU) {
+        /* MENU 短按固定为原厂菜单（虚拟内置）：默认两端都未配置时整键透传；
+         * 只要长按配置了动作就需接管（短按按原厂 MENU 处理）。 */
+        return zvp_ract_is_active(cfg->keys[key].long_act);
+    }
     return zvp_ract_is_active(cfg->keys[key].short_act) ||
            zvp_ract_is_active(cfg->keys[key].long_act);
 }
@@ -252,6 +256,10 @@ bool zvp_key_remap_process(zvp_key_remap_state_t *state,
     const zvp_remap_entry_t *e = &cfg->keys[key];
     uint16_t short_act = e->short_act;
     uint16_t long_act  = e->long_act;
+    if (key == ZVP_RK_MENU && !zvp_ract_is_active(short_act)) {
+        /* MENU 短按固定为原厂菜单，不可更改 */
+        short_act = zvp_ract_stock(ZVP_RSF_MENU);
+    }
     if (!zvp_ract_is_active(short_act) && !zvp_ract_is_active(long_act)) {
         return false;
     }

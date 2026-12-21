@@ -1638,8 +1638,8 @@ static void load_prefs_and_apply(void)
         /* 兼容旧版「C1 长按 1s 唤醒」：迁移为 插件菜单呼出键 = C1 长按 */
         zvp_key_remap_set_menu_hotkey(&g_rt.input.remap_cfg, ZVP_RK_C1, true);
     }
-    /* MENU 键短按固定为原厂菜单，不可被任何配置覆盖（仅长按可自定义） */
-    g_rt.input.remap_cfg.keys[ZVP_RK_MENU].short_act = zvp_ract_stock(ZVP_RSF_MENU);
+    /* MENU 键短按固定为原厂菜单（虚拟内置，不落盘；仅长按可自定义） */
+    g_rt.input.remap_cfg.keys[ZVP_RK_MENU].short_act = ZVP_RACT_DEFAULT;
     memset(&g_rt.input.remap_state, 0, sizeof(g_rt.input.remap_state));
 #if ZVP_FEAT_SOUND
     if ((g_rt.shutter_sound_enabled || g_rt.mini_widget_enabled) && !g_rt.sound.prepared) {

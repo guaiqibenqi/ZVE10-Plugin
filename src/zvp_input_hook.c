@@ -1084,6 +1084,7 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
     if (!st->native_ui_open && !st->playback_active &&
         !st->pose_active && !st->mode_dial_visible && !st->mode_dial_applying &&
         zvp_key_remap_key_from_keycode(keycode, &rk) &&
+        !(rk == ZVP_RK_MENU && st->lut_drawer_open) &&
         zvp_key_remap_has_custom_any(&st->remap_cfg, rk)) {
         zvp_remap_result_t rr;
         if (zvp_key_remap_process(&st->remap_state, &st->remap_cfg, rk,
