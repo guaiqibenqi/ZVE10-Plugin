@@ -217,6 +217,7 @@ extern const zvp_ui_page_ops_t g_zvp_ui_page_imaging;
 extern const zvp_ui_page_ops_t g_zvp_ui_page_tools;
 #endif
 extern const zvp_ui_page_ops_t g_zvp_ui_page_control;
+extern const zvp_ui_page_ops_t g_zvp_ui_page_keymap;
 extern const zvp_ui_page_ops_t g_zvp_ui_page_system;
 
 /* 二级子页与透明工作台接口 */

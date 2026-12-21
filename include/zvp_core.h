@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include "zvp_key_remap.h"
 
 #ifndef ZVP_FEAT_LUT
 #define ZVP_FEAT_LUT 1
@@ -449,6 +450,14 @@ typedef struct zvp_input_state {
     } extra_floats[ZVP_INPUT_MAX_EXTRA_FLOATS];
     /* 变焦拨杆触发手动 AWB 锁定的原子计数（避免占用已满的 32 位 act_mask） */
     volatile uint32_t awb_lock_toggle_seq;
+
+    /* 通用按键自定义：配置 + 长短按状态机 + 本次事件需重放的原厂键码。
+     * remap_replay_keycode 由 zvp_input_process_key 写入，entry 的 dispatch 层读取后
+     * 复用 has_remap 路径以新键码替换 w0 调原厂 handler（不经过本 hook，故无重入循环）。 */
+    zvp_key_remap_cfg_t   remap_cfg;
+    zvp_key_remap_state_t remap_state;
+    uint32_t              remap_replay_keycode;
+    bool                  remap_injecting; /* 正在注入重放事件，避免二次拦截递归 */
 } zvp_input_state_t;
 
 void zvp_input_init(zvp_input_state_t *st, uint32_t c1_keycode);

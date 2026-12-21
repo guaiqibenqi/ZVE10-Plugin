@@ -284,6 +284,7 @@ typedef enum {
     ZVP_PAGE_IMAGING,
     ZVP_PAGE_TOOLS,
     ZVP_PAGE_CONTROL,
+    ZVP_PAGE_KEYMAP,
     ZVP_PAGE_SYSTEM,
     ZVP_PAGE_COUNT
 } zvp_ui_page_t;

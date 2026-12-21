@@ -26,6 +26,7 @@ static const zvp_ui_page_ops_t *const k_page_ops[ZVP_PAGE_COUNT] = {
     NULL,
 #endif
     &g_zvp_ui_page_control,
+    &g_zvp_ui_page_keymap,
     &g_zvp_ui_page_system,
 };
 
@@ -167,6 +168,7 @@ void zvp_ui_build(zvp_ui_t *ui)
         ZVP_TR("影像", "Image", "Ảnh", "画質", "ภาพ"),
         ZVP_TR("工具", "Tools", "Công", "ツール", "เครื่องมือ"),
         ZVP_TR("操控", "Control", "Phím", "操作", "ควบคุม"),
+        ZVP_TR("按键", "Keys", "Phím", "キー", "ปุ่ม"),
         ZVP_TR("系统", "System", "Hệ", "システム", "ระบบ"),
     };
 

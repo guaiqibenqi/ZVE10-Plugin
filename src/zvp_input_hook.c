@@ -975,6 +975,30 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
 
     bool ui_active = st->menu_visible || st->lut_drawer_open;
 
+    /* ---- 通用按键自定义（短按/长按）------------------------------------
+     * 在既有按键逻辑之前查表。仅当该物理键配置了自定义动作时才接管；
+     * 未配置的键保持原有全部行为（含 C1/Fn/DEL/变焦拨杆的既有语义）。
+     * 系统固定键（电源/快门/拨盘/传感器）此前已直通，不会走到这里。 */
+    st->remap_replay_keycode = 0u;
+    zvp_remap_key_t rk;
+    if (!st->remap_injecting &&
+        zvp_key_remap_key_from_keycode(keycode, &rk) &&
+        zvp_key_remap_has_custom_any(&st->remap_cfg, rk)) {
+        zvp_remap_result_t rr;
+        if (zvp_key_remap_process(&st->remap_state, &st->remap_cfg, rk,
+                                  is_press, now_ms, ZVP_C1_LONG_PRESS_MS,
+                                  st->menu_visible, &rr)) {
+            if (rr.replay_keycode != 0u) {
+                /* 原厂功能重放：把目标键码交给 entry 的 has_remap 路径 */
+                st->remap_replay_keycode = rr.replay_keycode;
+                return ZVP_ACT_CONSUME_SYS;
+            }
+            /* 插件功能动作走既有 act_mask 分发；禁用/空动作仅吞掉事件 */
+            return rr.act_mask | (rr.consumed ? ZVP_ACT_CONSUME_SYS : ZVP_ACT_NONE);
+        }
+        /* process 返回 false：菜单内被过滤或未接管，继续走原逻辑 */
+    }
+
     if (keycode == ZVP_KEY_C1_DEFOCUS_AUX) {
         /* 短按独占模式、UI 开启状态或已触发长按时，一并吞掉伴生散焦/自定义事件 */
         if (st->c1_mode == ZVP_C1_MODE_SHORT_EXCLUSIVE || ui_active ||

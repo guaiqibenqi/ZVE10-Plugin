@@ -158,7 +158,12 @@ static const zvp_boot_guard_ops_t s_bg_ops = {
 #define ZVP_PREFS_VERSION_V16 16u
 #define ZVP_PREFS_VERSION_V17 17u
 #define ZVP_PREFS_VERSION_V18 18u
-#define ZVP_PREFS_VERSION     18u
+#define ZVP_PREFS_VERSION_V19 19u
+#define ZVP_PREFS_VERSION     19u
+#define ZVP_KEYREMAP_MAGIC    0xA3u
+/* 紧凑编码：高 4 位 kind, 低 4 位 val -> 还原为 ZVP_RACT_MAKE(kind, val) */
+#define ZVP_KEYREMAP_PACK(act)  ((uint8_t)(((ZVP_RACT_KIND(act) & 0xFu) << 4) | (ZVP_RACT_VAL(act) & 0xFu)))
+#define ZVP_KEYREMAP_UNPACK(b)  ((uint16_t)ZVP_RACT_MAKE(((b) >> 4) & 0xFu, (b) & 0xFu))
 
 #ifndef ZVP_SOUND_NAME_LEN
 #define ZVP_SOUND_NAME_LEN 64u
@@ -651,11 +656,18 @@ typedef struct zvp_prefs_disk {
      * 保持 v18 文件总长不变且旧配置自动回落为默认关闭。 */
     uint8_t  temp_overlay_enabled; /* 0=关闭（缺省）, 1=开启 */
     uint8_t  temp_reserved[3];     /* [0]=awb_opt_enabled, [1..2]=保留对齐 */
+    /* --- v19 追加区：通用按键自定义（短按/长按）---
+     * [2*i]=第 i 键 short_act 低字节, [2*i+1]=long_act 低字节（ZVP_RACT_* 编码高字节恒为类型，
+     * 这里只存类型+值的紧凑编码：高 4 位 kind, 低 4 位 val；0x00=未改动）。
+     * 最后 1 字节为启用魔数，缺省(0)时全部回落为原厂默认，保证旧配置零行为变化。 */
+    uint8_t  keyremap[ZVP_RK_COUNT * 2];
+    uint8_t  keyremap_magic;       /* 0xA3 = 用户已配置（采信 keyremap[]） */
+    uint8_t  keyremap_reserved[3]; /* 对齐到 4 字节 */
 } zvp_prefs_disk_t;
 
-/* v14=v13+8B, v15=v14+4B, v16=v15+8B, v17=v16+8B, v18=v17+4B */
-_Static_assert(sizeof(zvp_prefs_disk_t) == sizeof(zvp_prefs_disk_v13_t) + 32u,
-               "v18 prefs must only append 4 bytes after the v17 layout");
+/* v14=v13+8B, v15=v14+4B, v16=v15+8B, v17=v16+8B, v18=v17+4B, v19=v18+40B(18键×2+魔数1+对齐3) */
+_Static_assert(sizeof(zvp_prefs_disk_t) == sizeof(zvp_prefs_disk_v13_t) + 72u,
+               "v19 prefs must only append 40 bytes after the v18 layout");
 
 static size_t prefs_expected_size_for_version(uint32_t version)
 {
@@ -676,7 +688,8 @@ static size_t prefs_expected_size_for_version(uint32_t version)
         case ZVP_PREFS_VERSION_V14: return sizeof(zvp_prefs_disk_t) - 24u;
         case ZVP_PREFS_VERSION_V15: return sizeof(zvp_prefs_disk_t) - 20u;
         case ZVP_PREFS_VERSION_V16: return sizeof(zvp_prefs_disk_t) - 12u;
-        case ZVP_PREFS_VERSION_V17: return sizeof(zvp_prefs_disk_t) - 4u;
+        case ZVP_PREFS_VERSION_V17: return sizeof(zvp_prefs_disk_t) - 44u; /* -40(v19) -4(v18) */
+        case ZVP_PREFS_VERSION_V18: return sizeof(zvp_prefs_disk_t) - 40u;
         case ZVP_PREFS_VERSION:     return sizeof(zvp_prefs_disk_t);
         default:                   return 0u;
     }
@@ -842,6 +855,21 @@ void zvp_runtime_save_prefs(void)
 #if ZVP_ENABLE_AWB_PATCH
     cfg.temp_reserved[0]     = g_rt.awb_opt_enabled ? 1u : 0u;
 #endif
+    /* v19: 通用按键自定义配置（紧凑编码）；无任何自定义时不写魔数，旧版本回落原厂默认 */
+    {
+        bool any = false;
+        for (int i = 0; i < (int)ZVP_RK_COUNT; ++i) {
+            uint8_t s = ZVP_KEYREMAP_PACK(g_rt.input.remap_cfg.keys[i].short_act);
+            uint8_t l = ZVP_KEYREMAP_PACK(g_rt.input.remap_cfg.keys[i].long_act);
+            cfg.keyremap[i * 2]     = s;
+            cfg.keyremap[i * 2 + 1] = l;
+            if (s != 0u || l != 0u) any = true;
+        }
+        cfg.keyremap_magic = any ? ZVP_KEYREMAP_MAGIC : 0u;
+        cfg.keyremap_reserved[0] = 0u;
+        cfg.keyremap_reserved[1] = 0u;
+        cfg.keyremap_reserved[2] = 0u;
+    }
 
     int fd = open(ZVP_PREFS_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) {
@@ -1561,6 +1589,14 @@ static void load_prefs_and_apply(void)
     g_rt.awb_opt_enabled = (cfg.version >= ZVP_PREFS_VERSION_V18) &&
                            (cfg.temp_reserved[0] != 0u);
 #endif
+    /* v19: 通用按键自定义恢复；魔数不符/旧配置一律保持全默认（零行为变化） */
+    zvp_key_remap_reset(&g_rt.input.remap_cfg);
+    if (cfg.version >= ZVP_PREFS_VERSION && cfg.keyremap_magic == ZVP_KEYREMAP_MAGIC) {
+        for (int i = 0; i < (int)ZVP_RK_COUNT; ++i) {
+            g_rt.input.remap_cfg.keys[i].short_act = ZVP_KEYREMAP_UNPACK(cfg.keyremap[i * 2]);
+            g_rt.input.remap_cfg.keys[i].long_act  = ZVP_KEYREMAP_UNPACK(cfg.keyremap[i * 2 + 1]);
+        }
+    }
 #if ZVP_FEAT_SOUND
     if ((g_rt.shutter_sound_enabled || g_rt.mini_widget_enabled) && !g_rt.sound.prepared) {
         (void)zvp_sound_prepare_current(&g_rt.sound);
@@ -3563,6 +3599,20 @@ static int dispatch_key_entry_impl(const char *cb_tag, bool is_snd, void *fn_ptr
         if (kact & (ZVP_ACT_ZOOM_W_REMAP | ZVP_ACT_ZOOM_T_REMAP)) {
             bool is_w = (kact & ZVP_ACT_ZOOM_W_REMAP) != 0u;
             remap_kc = zvp_zoom_func_target_keycode(&g_rt.input, is_w);
+        }
+        /* 通用按键自定义的原厂功能重放（由 zvp_input_process_key 在判别出短/长按时写入）。
+         * 原始按键的下沿已被暂扣，这里注入目标原厂键的完整「按下+松开」事件对，
+         * 使原厂固件收到合法边沿序列；注入走 RTLD_NEXT 直达原厂，不再回到本 hook。 */
+        if (g_rt.input.remap_replay_keycode != 0u) {
+            uint32_t kc = g_rt.input.remap_replay_keycode;
+            g_rt.input.remap_replay_keycode = 0u;
+            g_rt.input.remap_injecting = true;
+            (void)zvp_runtime_inject_input_event(kc | 2u); /* press */
+            (void)zvp_runtime_inject_input_event(kc | 1u); /* release */
+            g_rt.input.remap_injecting = false;
+            mark_thread_suppress(tid, true, 0);
+            __sync_bool_compare_and_swap(&s_key_dispatch_tid, tid, 0L);
+            return 0;
         }
         bool has_remap = (remap_kc != 0u);
         bool suppress = consumed && !has_remap;
