@@ -565,6 +565,7 @@ if(ZVP_BUILD_HOST_TESTS)
             tests/test_zvp_mode_dial_driver.c
             ${ZVP_MODE_DIAL_SOURCES}
             src/zvp_input_hook.c
+            src/zvp_key_remap.c
         )
         target_include_directories(test_zvp_mode_dial_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
         target_compile_definitions(test_zvp_mode_dial_driver PRIVATE ZVP_HOST_TEST=1 ${ZVP_FEAT_DEFS})
@@ -576,6 +577,7 @@ if(ZVP_BUILD_HOST_TESTS)
             tests/test_zvp_mode_dial.c
             ${ZVP_MODE_DIAL_SOURCES}
             src/zvp_input_hook.c
+            src/zvp_key_remap.c
         )
         target_include_directories(test_zvp_mode_dial PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
         target_compile_definitions(test_zvp_mode_dial PRIVATE ZVP_HOST_TEST=1 ${ZVP_FEAT_DEFS})
@@ -590,6 +592,7 @@ if(ZVP_BUILD_HOST_TESTS)
             ${ZVP_MODE_DIAL_SOURCES}
             ${ZVP_MODE_DIAL_VIEW_SOURCES}
             src/zvp_input_hook.c
+            src/zvp_key_remap.c
         )
         target_include_directories(zvp_mode_dial_demo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
         target_compile_definitions(zvp_mode_dial_demo PRIVATE ZVP_HOST_TEST=1)
