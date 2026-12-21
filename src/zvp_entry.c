@@ -3532,6 +3532,9 @@ typedef struct zvp_deferred_key_pkt {
 #define ZVP_KEY_DEFER_MAX  4u
 static zvp_deferred_key_pkt_t s_defer_pkts[ZVP_DEFER_CHAN_CNT][ZVP_KEY_DEFER_MAX];
 static uint32_t s_defer_cnt[ZVP_DEFER_CHAN_CNT] = {0u, 0u, 0u};
+/* 通用按键自定义：被暂扣的原始按下包（同一时刻通常只按一个自定义键，单槽足够） */
+static zvp_deferred_key_pkt_t s_remap_press;
+static bool s_remap_press_valid = false;
 static volatile long s_key_dispatch_tid = 0;
 static void record_deferred_pkt(int chan, bool is_snd, void *fn, int dev, const zvp_infra_input_event_t *ev)
 {
@@ -3595,24 +3598,58 @@ static int dispatch_key_entry_impl(const char *cb_tag, bool is_snd, void *fn_ptr
         if (kact & ZVP_ACT_DEFER_DEL) {
             record_deferred_pkt(ZVP_DEFER_CHAN_DEL, is_snd, fn_ptr, dev, ev);
         }
+        /* 自定义按键的按下被暂扣：保存原始按下包，待短/长按判定后按目标键码重放。 */
+        if (g_rt.input.remap_defer_press) {
+            g_rt.input.remap_defer_press = false;
+            if (ev) {
+                s_remap_press.is_snd = is_snd;
+                s_remap_press.fn = fn_ptr;
+                s_remap_press.dev = dev;
+                s_remap_press.ev = *ev;
+                s_remap_press_valid = true;
+            }
+        }
         uint32_t remap_kc = 0u;
         if (kact & (ZVP_ACT_ZOOM_W_REMAP | ZVP_ACT_ZOOM_T_REMAP)) {
             bool is_w = (kact & ZVP_ACT_ZOOM_W_REMAP) != 0u;
             remap_kc = zvp_zoom_func_target_keycode(&g_rt.input, is_w);
         }
         /* 通用按键自定义的原厂功能重放（由 zvp_input_process_key 在判别出短/长按时写入）。
-         * 原始按键的下沿已被暂扣，这里注入目标原厂键的完整「按下+松开」事件对，
-         * 使原厂固件收到合法边沿序列；注入走 RTLD_NEXT 直达原厂，不再回到本 hook。 */
+         * 与变焦拨杆重映射同一路径：把暂扣的按下包与当前包改写为目标原厂键码，直接交给
+         * 本次回调的原函数 fn_ptr（不经过本 hook，无递归）。
+         * 注意：旧实现用 zvp_runtime_inject_input_event → callback_convert(3,…) 注入，
+         * 真机实测原厂无响应，已废弃。 */
         if (g_rt.input.remap_replay_keycode != 0u) {
             uint32_t kc = g_rt.input.remap_replay_keycode;
             g_rt.input.remap_replay_keycode = 0u;
-            g_rt.input.remap_injecting = true;
-            (void)zvp_runtime_inject_input_event(kc | 2u); /* press */
-            (void)zvp_runtime_inject_input_event(kc | 1u); /* release */
-            g_rt.input.remap_injecting = false;
-            mark_thread_suppress(tid, true, 0);
+            zvp_infra_input_event_t press_ev;
+            if (s_remap_press_valid) {
+                press_ev = s_remap_press.ev;
+            } else {
+                press_ev = *ev; /* 无暂扣包时的退化路径 */
+            }
+            press_ev.w0 = kc;
+            press_ev.w2 = 1u; /* 按下沿 */
+            zvp_infra_input_event_t rel_ev = *ev;
+            rel_ev.w0 = kc;
+            rel_ev.w2 = 0u;   /* 松开沿 */
+            s_remap_press_valid = false;
+            zvp_logf("[keymap] replay stock kc=0x%08x via %s dev=%d press_w2=%u rel_w2=%u",
+                     (unsigned)kc, cb_tag, dev, (unsigned)press_ev.w2,
+                     (unsigned)rel_ev.w2);
+            mark_thread_suppress(tid, false, 0);
+            int ret = 0;
+            if (fn_ptr) {
+                if (is_snd) {
+                    ret = ((fn_snd_event_t)fn_ptr)(&press_ev);
+                    ret = ((fn_snd_event_t)fn_ptr)(&rel_ev);
+                } else {
+                    ret = ((fn_cb_panel_t)fn_ptr)(dev, &press_ev);
+                    ret = ((fn_cb_panel_t)fn_ptr)(dev, &rel_ev);
+                }
+            }
             __sync_bool_compare_and_swap(&s_key_dispatch_tid, tid, 0L);
-            return 0;
+            return ret;
         }
         bool has_remap = (remap_kc != 0u);
         bool suppress = consumed && !has_remap;
@@ -4070,6 +4107,9 @@ static bool mode_dial_filter_create_event(uint32_t ev32)
     uint64_t now = zvp_monotonic_ms();
     bool was_owned = *owned;
     uint32_t kact = zvp_input_process_key(&g_rt.input, keycode, is_press, now);
+    /* 旁路 createEvent 不承接自定义按键重放（本路径无 fn_ptr/dev），清掉标记避免泄漏到后续主事件 */
+    g_rt.input.remap_replay_keycode = 0u;
+    g_rt.input.remap_defer_press = false;
     enqueue_mode_dial_actions(kact, is_press, now);
     enqueue_action_mask(kact);
     static uint32_t s_overlay_key_logs = 0u;
@@ -4197,6 +4237,8 @@ void *_ZN12InputService11createEventEmh(void *self, unsigned long ev_id, unsigne
         if (ev32 == ZVP_EV_ENTER_PRESS || ev32 == ZVP_EV_ENTER_RELEASE) {
             bool is_press = (ev32 == ZVP_EV_ENTER_PRESS);
             uint32_t kact = zvp_input_process_key(&g_rt.input, ZVP_KEY_ENTER, is_press, zvp_monotonic_ms());
+            g_rt.input.remap_replay_keycode = 0u;
+            g_rt.input.remap_defer_press = false;
             if (kact != ZVP_ACT_NONE) {
                 enqueue_action_mask(kact);
             }

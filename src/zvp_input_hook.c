@@ -980,6 +980,7 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
      * 未配置的键保持原有全部行为（含 C1/Fn/DEL/变焦拨杆的既有语义）。
      * 系统固定键（电源/快门/拨盘/传感器）此前已直通，不会走到这里。 */
     st->remap_replay_keycode = 0u;
+    st->remap_defer_press = false;
     zvp_remap_key_t rk;
     if (!st->remap_injecting &&
         zvp_key_remap_key_from_keycode(keycode, &rk) &&
@@ -989,9 +990,13 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
                                   is_press, now_ms, ZVP_C1_LONG_PRESS_MS,
                                   st->menu_visible, &rr)) {
             if (rr.replay_keycode != 0u) {
-                /* 原厂功能重放：把目标键码交给 entry 的 has_remap 路径 */
+                /* 原厂功能重放：入口层会把原按下包与当前包改写成目标键码后交给原厂回调 */
                 st->remap_replay_keycode = rr.replay_keycode;
                 return ZVP_ACT_CONSUME_SYS;
+            }
+            /* 按下被暂扣：入口层需保存原始按下包，待松手/跨阈值后重放 */
+            if (is_press && rr.consumed) {
+                st->remap_defer_press = true;
             }
             /* 插件功能动作走既有 act_mask 分发；禁用/空动作仅吞掉事件 */
             return rr.act_mask | (rr.consumed ? ZVP_ACT_CONSUME_SYS : ZVP_ACT_NONE);

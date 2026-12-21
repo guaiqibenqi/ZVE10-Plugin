@@ -453,11 +453,14 @@ typedef struct zvp_input_state {
 
     /* 通用按键自定义：配置 + 长短按状态机 + 本次事件需重放的原厂键码。
      * remap_replay_keycode 由 zvp_input_process_key 写入，entry 的 dispatch 层读取后
-     * 复用 has_remap 路径以新键码替换 w0 调原厂 handler（不经过本 hook，故无重入循环）。 */
+     * 复用 has_remap 路径以新键码替换 w0 调原厂 handler（不经过本 hook，故无重入循环）。
+     * remap_defer_press 为 true 表示这一次按下事件被自定义逻辑暂扣，dispatch 层需
+     * 保存该按下包，待短/长按判定后连同目标键码一起重放给原厂回调。 */
     zvp_key_remap_cfg_t   remap_cfg;
     zvp_key_remap_state_t remap_state;
     uint32_t              remap_replay_keycode;
-    bool                  remap_injecting; /* 正在注入重放事件，避免二次拦截递归 */
+    bool                  remap_defer_press; /* 本次按下被暂扣，需保存原始按下包 */
+    bool                  remap_injecting;   /* 保留：历史注入路径的防重入标记 */
 } zvp_input_state_t;
 
 void zvp_input_init(zvp_input_state_t *st, uint32_t c1_keycode);
