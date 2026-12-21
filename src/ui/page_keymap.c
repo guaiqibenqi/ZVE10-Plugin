@@ -109,6 +109,20 @@ static uint16_t current_act(zvp_remap_key_t key, uint8_t target)
                         : rt->input.remap_cfg.keys[key].long_act;
 }
 
+/* Fn 长按未自定义时的插件默认（沿用输入层 fn_long_mode：出厂默认=调色盘） */
+static const char *fn_long_default_label(void)
+{
+    zvp_runtime_t *rt = zvp_runtime_get();
+    zvp_fn_long_mode_t m = rt ? rt->input.fn_long_mode : ZVP_FN_LONG_PALETTE;
+    if (m == ZVP_FN_LONG_PALETTE) {
+        return zvp_plugin_func_label(ZVP_RPF_TOGGLE_PALETTE, ZVP_RACT_LANG);
+    }
+    if (m == ZVP_FN_LONG_LUT) {
+        return zvp_plugin_func_label(ZVP_RPF_LUT_DRAWER, ZVP_RACT_LANG);
+    }
+    return zvp_ract_label(ZVP_RACT_DEFAULT, ZVP_RACT_LANG);
+}
+
 /* 槽位当前显示文本（锁定槽位显示固定/占用说明） */
 static void format_slot_value(zvp_remap_key_t key, uint8_t target, char *buf, size_t cap)
 {
@@ -119,7 +133,13 @@ static void format_slot_value(zvp_remap_key_t key, uint8_t target, char *buf, si
     } else if (r == 1u) {
         snprintf(buf, cap, "%s", zvp_stock_func_label(ZVP_RSF_MENU, ZVP_RACT_LANG));
     } else {
-        snprintf(buf, cap, "%s", zvp_ract_label(current_act(key, target), ZVP_RACT_LANG));
+        uint16_t act = current_act(key, target);
+        if (act == ZVP_RACT_DEFAULT && key == ZVP_RK_FN && target == 1u) {
+            /* Fn 长按的未配置态即插件默认功能（出厂=调色盘） */
+            snprintf(buf, cap, "%s", fn_long_default_label());
+        } else {
+            snprintf(buf, cap, "%s", zvp_ract_label(act, ZVP_RACT_LANG));
+        }
     }
 }
 
@@ -366,6 +386,18 @@ static void enter_action(zvp_ui_t *ui, uint8_t target)
                  target == 0u ? ZVP_TR("短按", "Short", "Ngắn", "短押", "กดสั้น", "Singkat")
                               : ZVP_TR("长按", "Long", "Dài", "長押", "กดค้าง", "Tahan"));
         zvp_ui_set_label_if_changed(s_km.lbl_act_title, buf);
+    }
+    /* 第 0 项固定是「原厂默认/未配置」：Fn 长按场景提示其插件默认（调色盘） */
+    if (s_km.act_cnt > 0 && s_km.act_lbls[0]) {
+        char dbuf[128];
+        if (s_km.cur_key == ZVP_RK_FN && target == 1u) {
+            snprintf(dbuf, sizeof(dbuf), "%s: %s",
+                     ZVP_TR("插件默认", "Plugin default", "Mặc định plugin", "プラグイン既定", "ค่าเริ่มต้นปลั๊กอิน", "Bawaan plugin"),
+                     fn_long_default_label());
+        } else {
+            snprintf(dbuf, sizeof(dbuf), "%s", zvp_ract_label(ZVP_RACT_DEFAULT, ZVP_RACT_LANG));
+        }
+        zvp_ui_set_label_if_changed(s_km.act_lbls[0], dbuf);
     }
     refresh_action();
 
