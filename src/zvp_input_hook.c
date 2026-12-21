@@ -35,8 +35,7 @@ void zvp_input_init(zvp_input_state_t *st, uint32_t c1_keycode)
     st->playback_active = false;
     st->zoom_w_is_down = false;
     st->zoom_t_is_down = false;
-    st->menu_hotkey_key = ZVP_REMAP_MENU_HOTKEY_DEFAULT;
-    st->menu_hotkey_long = false;
+    zvp_key_remap_reset(&st->remap_cfg);
 }
 
 typedef enum zvp_zoom_slot_kind {
@@ -1077,59 +1076,9 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
     st->remap_replay_keycode = 0u;
     st->remap_defer_press = false;
 
-    /* ---- 插件菜单呼出键（独立设置：实体键 + 短按/长按）-------------------
-     * 仅当用户把呼出键设为非 C1 的自定义键时生效（menu_hotkey_key != 0xFF）；
-     * 未自定义时沿用下方原 C1 唤醒逻辑。原厂菜单/回放打开时让路，保持原厂操作。 */
-    if (st->menu_hotkey_key != ZVP_REMAP_MENU_HOTKEY_DEFAULT &&
-        !st->native_ui_open && !st->playback_active) {
-        zvp_remap_key_t hk;
-        if (zvp_key_remap_key_from_keycode(keycode, &hk) &&
-            (uint8_t)hk == st->menu_hotkey_key) {
-            if (!st->menu_hotkey_long) {
-                /* 短按呼出：按下即切换菜单显隐（同 C1 短按独占语义） */
-                if (is_press) {
-                    if (!st->mhk_is_down) {
-                        st->mhk_is_down = true;
-                        return remap_toggle_menu_act(st) | ZVP_ACT_CONSUME_SYS;
-                    }
-                    return ZVP_ACT_CONSUME_SYS;
-                }
-                st->mhk_is_down = false;
-                return ZVP_ACT_CONSUME_SYS;
-            }
-            /* 长按呼出：按下暂扣；按住 ≥500ms 由 zvp_input_tick 触发；短按松手原样回放原键 */
-            if (is_press) {
-                if (!st->mhk_is_down) {
-                    st->mhk_is_down = true;
-                    st->mhk_long_fired = false;
-                    st->mhk_press_ms = now_ms;
-                    st->remap_defer_press = true;
-                    return ZVP_ACT_CONSUME_SYS;
-                }
-                if (!st->mhk_long_fired && now_ms >= st->mhk_press_ms &&
-                    (now_ms - st->mhk_press_ms) >= ZVP_C1_LONG_PRESS_MS) {
-                    st->mhk_long_fired = true;
-                    st->remap_defer_press = false;
-                    return remap_toggle_menu_act(st) | ZVP_ACT_CONSUME_SYS;
-                }
-                return ZVP_ACT_CONSUME_SYS;
-            }
-            {
-                bool fired = st->mhk_long_fired;
-                st->mhk_is_down = false;
-                st->mhk_long_fired = false;
-                if (!fired) {
-                    /* 短按：回放原键，保持原厂行为 */
-                    st->remap_replay_keycode = keycode;
-                }
-                return ZVP_ACT_CONSUME_SYS;
-            }
-        }
-    }
-
-    /* ---- 通用按键自定义（短按/长按）------------------------------------
-     * 在既有按键逻辑之前查表。仅当该实体键配置了自定义动作时才接管；
-     * 未配置的键保持原有全部行为（含 C1/Fn/DEL/变焦拨杆的既有语义）。
+    /* ---- 通用按键自定义（短按/长按，含「插件菜单呼出键」占用槽位）--------
+     * 在既有按键逻辑之前查表。仅当该实体键配置了自定义动作（或被设为菜单呼出键）时才接管；
+     * 未配置的键保持原有全部行为（含 Fn/DEL/变焦拨杆的既有语义与 C1 原厂直通）。
      * 原厂菜单/回放/虚拟模式拨盘/姿势引导进行中时不接管，避免破坏原厂导航与其他功能。 */
     zvp_remap_key_t rk;
     if (!st->native_ui_open && !st->playback_active &&
@@ -1161,61 +1110,13 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
         /* process 返回 false：菜单内被过滤或未接管，继续走原逻辑 */
     }
 
-    if (keycode == ZVP_KEY_C1_DEFOCUS_AUX &&
-        st->menu_hotkey_key == ZVP_REMAP_MENU_HOTKEY_DEFAULT) {
-        /* 短按独占模式、UI 开启状态或已触发长按时，一并吞掉伴生散焦/自定义事件 */
-        if (st->c1_mode == ZVP_C1_MODE_SHORT_EXCLUSIVE || ui_active ||
-            st->c1_long_fired) {
-            return ZVP_ACT_CONSUME_SYS;
-        }
-        /* 长按模式下等待 500ms 判别期间暂扣伴生按下事件，短按松手时一并回放给原厂 */
-        if (is_press && st->c1_is_down) {
-            return ZVP_ACT_DEFER_C1 | ZVP_ACT_CONSUME_SYS;
-        }
-        if (!is_press && st->c1_suppress_aux_up) {
-            st->c1_suppress_aux_up = false;
+    if (keycode == ZVP_KEY_C1_DEFOCUS_AUX) {
+        /* C1 已配置自定义（含被设为菜单呼出键）时吞掉伴生散焦功能码，防止误触原厂 C1；
+         * 未配置时原样放行。 */
+        if (zvp_key_remap_has_custom_any(&st->remap_cfg, ZVP_RK_C1)) {
             return ZVP_ACT_CONSUME_SYS;
         }
         return ZVP_ACT_NONE;
-    }
-
-    if (keycode == st->c1_keycode &&
-        st->menu_hotkey_key == ZVP_REMAP_MENU_HOTKEY_DEFAULT) {
-        if (st->c1_mode == ZVP_C1_MODE_SHORT_EXCLUSIVE) {
-            if (is_press) {
-                if (!st->c1_is_down) {
-                    st->c1_is_down = true;
-                    uint32_t ret = ZVP_ACT_TOGGLE_MENU | ZVP_ACT_CONSUME_SYS;
-                    st->menu_visible = !st->menu_visible;
-                    if (st->menu_visible && st->lut_drawer_open) {
-                        st->lut_drawer_open = false;
-                        st->lut_ruler_active = false;
-                        ret |= ZVP_ACT_CLOSE_LUT_DRAWER;
-                    }
-                    return ret;
-                }
-                return ZVP_ACT_CONSUME_SYS;
-            } else {
-                st->c1_is_down = false;
-                st->c1_long_fired = false;
-                return ZVP_ACT_CONSUME_SYS;
-            }
-        } else {
-            uint32_t act = process_long_press_key(&st->c1_is_down, &st->c1_long_fired,
-                                                  &st->c1_press_ms, &st->c1_suppress_aux_up,
-                                                  ui_active, is_press, now_ms,
-                                                  ZVP_ACT_TOGGLE_MENU, ZVP_ACT_DEFER_C1,
-                                                  ZVP_ACT_REPLAY_C1);
-            if (act & ZVP_ACT_TOGGLE_MENU) {
-                st->menu_visible = !st->menu_visible;
-                if (st->menu_visible && st->lut_drawer_open) {
-                    st->lut_drawer_open = false;
-                    st->lut_ruler_active = false;
-                    act |= ZVP_ACT_CLOSE_LUT_DRAWER;
-                }
-            }
-            return act;
-        }
     }
 
 #if ZVP_FEAT_PALETTE || ZVP_FEAT_LUT || ZVP_FEAT_SAFETY_SHUTTER
@@ -1491,28 +1392,6 @@ uint32_t zvp_input_tick(zvp_input_state_t *st, uint64_t now_ms)
                 st->menu_visible = false;
             }
             act |= am | (rr.consumed ? ZVP_ACT_CONSUME_SYS : ZVP_ACT_NONE);
-        }
-    }
-    /* 自定义插件菜单呼出键（长按模式）：按住 ≥500ms 触发菜单显隐 */
-    if (st->menu_hotkey_key != ZVP_REMAP_MENU_HOTKEY_DEFAULT &&
-        st->menu_hotkey_long && st->mhk_is_down && !st->mhk_long_fired &&
-        now_ms >= st->mhk_press_ms &&
-        (now_ms - st->mhk_press_ms) >= ZVP_C1_LONG_PRESS_MS) {
-        st->mhk_long_fired = true;
-        act |= remap_toggle_menu_act(st) | ZVP_ACT_CONSUME_SYS;
-    }
-    if (st->menu_hotkey_key == ZVP_REMAP_MENU_HOTKEY_DEFAULT &&
-        st->c1_mode == ZVP_C1_MODE_LONG_PRESS &&
-        st->c1_is_down && !st->c1_long_fired &&
-        now_ms >= st->c1_press_ms &&
-        (now_ms - st->c1_press_ms) >= ZVP_C1_LONG_PRESS_MS) {
-        st->c1_long_fired = true;
-        st->menu_visible = !st->menu_visible;
-        act |= ZVP_ACT_TOGGLE_MENU | ZVP_ACT_CONSUME_SYS;
-        if (st->menu_visible && st->lut_drawer_open) {
-            st->lut_drawer_open = false;
-            st->lut_ruler_active = false;
-            act |= ZVP_ACT_CLOSE_LUT_DRAWER;
         }
     }
 #if ZVP_FEAT_PALETTE || ZVP_FEAT_LUT

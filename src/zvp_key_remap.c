@@ -71,10 +71,66 @@ void zvp_key_remap_reset(zvp_key_remap_cfg_t *cfg)
 {
     if (!cfg) return;
     memset(cfg, 0, sizeof(*cfg));
-    cfg->menu_hotkey_key = ZVP_REMAP_MENU_HOTKEY_DEFAULT;
     /* MENU 键短按固定为原厂菜单，不可更改；长按默认也为原厂菜单（可自定义） */
     cfg->keys[ZVP_RK_MENU].short_act = zvp_ract_stock(ZVP_RSF_MENU);
     cfg->keys[ZVP_RK_MENU].long_act  = zvp_ract_stock(ZVP_RSF_MENU);
+    /* 默认插件菜单呼出键：C1 短按 */
+    cfg->menu_hotkey_key = (uint8_t)ZVP_RK_C1;
+    cfg->menu_hotkey_long = 0u;
+    zvp_key_remap_apply_menu_hotkey(cfg);
+}
+
+/* 插件菜单呼出键占用的槽位统一写入此插件动作（「开关插件菜单」） */
+static uint16_t menu_hotkey_action(void)
+{
+    return zvp_ract_plugin(ZVP_RPF_TOGGLE_MENU);
+}
+
+void zvp_key_remap_apply_menu_hotkey(zvp_key_remap_cfg_t *cfg)
+{
+    if (!cfg) return;
+    if (cfg->menu_hotkey_key >= (uint8_t)ZVP_RK_COUNT ||
+        (cfg->menu_hotkey_key == (uint8_t)ZVP_RK_MENU && cfg->menu_hotkey_long == 0u)) {
+        /* 越界或指向锁定的 MENU 短按：回落到默认 C1 短按 */
+        cfg->menu_hotkey_key = (uint8_t)ZVP_RK_C1;
+        cfg->menu_hotkey_long = 0u;
+    }
+    zvp_remap_entry_t *e = &cfg->keys[cfg->menu_hotkey_key];
+    if (cfg->menu_hotkey_long) e->long_act = menu_hotkey_action();
+    else                       e->short_act = menu_hotkey_action();
+}
+
+void zvp_key_remap_set_menu_hotkey(zvp_key_remap_cfg_t *cfg,
+                                   zvp_remap_key_t key,
+                                   bool is_long)
+{
+    if (!cfg) return;
+    if ((int)key < 0 || (int)key >= (int)ZVP_RK_COUNT) return;
+    if (key == ZVP_RK_MENU && !is_long) return; /* MENU 短按固定原厂菜单，不可作为呼出键 */
+    uint8_t old_key = cfg->menu_hotkey_key;
+    bool old_long = cfg->menu_hotkey_long != 0u;
+    if ((int)old_key >= 0 && old_key < (uint8_t)ZVP_RK_COUNT &&
+        !(old_key == (uint8_t)key && old_long == is_long)) {
+        zvp_remap_entry_t *oe = &cfg->keys[old_key];
+        uint16_t ha = menu_hotkey_action();
+        if (old_long) {
+            if (oe->long_act == ha) oe->long_act = ZVP_RACT_DEFAULT;
+        } else {
+            if (oe->short_act == ha) oe->short_act = ZVP_RACT_DEFAULT;
+        }
+    }
+    cfg->menu_hotkey_key = (uint8_t)key;
+    cfg->menu_hotkey_long = is_long ? 1u : 0u;
+    zvp_key_remap_apply_menu_hotkey(cfg);
+}
+
+bool zvp_key_remap_slot_is_menu_hotkey(const zvp_key_remap_cfg_t *cfg,
+                                       zvp_remap_key_t key,
+                                       bool is_long)
+{
+    if (!cfg) return false;
+    return cfg->menu_hotkey_key == (uint8_t)key &&
+           ((cfg->menu_hotkey_long != 0u) == is_long);
 }
 
 bool zvp_key_remap_key_from_keycode(uint32_t keycode, zvp_remap_key_t *out_key)
@@ -221,13 +277,14 @@ bool zvp_key_remap_process(zvp_key_remap_state_t *state,
         if (!*fired && (now_ms - *press_ms) >= long_press_ms) {
             *fired = true;
             if (zvp_ract_is_active(long_act)) {
-                out->act_mask    = zvp_ract_plugin_mask(long_act);
+                out->act_mask       = zvp_ract_plugin_mask(long_act);
                 out->replay_keycode = zvp_ract_stock_keycode(long_act);
-                out->consumed = true;
-            } else {
-                /* 只配了 short：长按不触发，吞掉避免误触原厂 */
-                out->consumed = true;
+            } else if (zvp_ract_is_active(short_act)) {
+                /* 长按未配置：按住跨阈值时等同短按功能，避免按住时没反应 */
+                out->act_mask       = zvp_ract_plugin_mask(short_act);
+                out->replay_keycode = zvp_ract_stock_keycode(short_act);
             }
+            out->consumed = true;
             return true;
         }
         out->consumed = true;
@@ -244,11 +301,18 @@ bool zvp_key_remap_process(zvp_key_remap_state_t *state,
     *fired = false;
     out->consumed = true;
 
-    if (was_fired || held >= long_press_ms) {
-        /* 长按已在 press 阶段触发过，或这里才刚过阈值 */
-        if (!was_fired && zvp_ract_is_active(long_act)) {
+    if (was_fired) {
+        /* 长按已在 press/tick 阶段触发过 */
+        return true;
+    }
+    if (held >= long_press_ms) {
+        /* 松手时才刚过阈值：优先长按，未配置长按则回落短按（避免按住时无反应） */
+        if (zvp_ract_is_active(long_act)) {
             out->act_mask       = zvp_ract_plugin_mask(long_act);
             out->replay_keycode = zvp_ract_stock_keycode(long_act);
+        } else if (zvp_ract_is_active(short_act)) {
+            out->act_mask       = zvp_ract_plugin_mask(short_act);
+            out->replay_keycode = zvp_ract_stock_keycode(short_act);
         }
         return true;
     }

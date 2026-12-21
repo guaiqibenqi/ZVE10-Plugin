@@ -13,7 +13,6 @@ typedef enum {
 typedef enum {
     ZVP_CTRL_ROW_ZOOM_W = 0,
     ZVP_CTRL_ROW_ZOOM_T,
-    ZVP_CTRL_ROW_C1,
     ZVP_CTRL_ROW_FN_LONG,
     ZVP_CTRL_ROW_DIAL_DIR,
     ZVP_CTRL_ROW_DIAL_CENTER,
@@ -24,7 +23,7 @@ typedef struct zvp_ctrl_ui_ctx {
     zvp_ctrl_sub_t submode;
     lv_obj_t      *home_box;
 
-    /* 动态行列表（按启用的模块收口：LITE 下显示 C1 按键唤醒 + Fn 键长按 + 模式键跳过 S&Q） */
+    /* 动态行列表（按启用的模块收口：显示变焦拨杆/拨盘、Fn 键长按、模式键跳过 S&Q） */
     lv_obj_t           *row_btns[7];
     lv_obj_t           *row_vals[7];
     zvp_ctrl_row_kind_t row_kinds[7];
@@ -149,18 +148,6 @@ static void ctrl_exit_picker(zvp_ui_t *ui)
 }
 #endif /* ZVP_FEAT_ZOOM_LEVER */
 
-static void trigger_c1_mode_toggle(zvp_runtime_t *rt, const char *src)
-{
-    if (!rt) return;
-    zvp_c1_mode_t next = (rt->input.c1_mode == ZVP_C1_MODE_LONG_PRESS)
-                             ? ZVP_C1_MODE_SHORT_EXCLUSIVE
-                             : ZVP_C1_MODE_LONG_PRESS;
-    zvp_input_set_c1_mode(&rt->input, next);
-    zvp_runtime_save_prefs();
-    zvp_logf("ui c1_mode(%s) -> %d", src ? src : "?", (int)next);
-    zvp_ui_refresh(&rt->ui);
-}
-
 static void trigger_skip_sq_toggle(zvp_runtime_t *rt, const char *src)
 {
     if (!rt) return;
@@ -283,9 +270,6 @@ static void trigger_row_kind(zvp_ui_t *ui, zvp_runtime_t *rt, zvp_ctrl_row_kind_
         toggle_dial_option(rt, 1);
         break;
 #endif
-    case ZVP_CTRL_ROW_C1:
-        trigger_c1_mode_toggle(rt, src);
-        break;
     case ZVP_CTRL_ROW_SKIP_SQ:
         trigger_skip_sq_toggle(rt, src);
         break;
@@ -410,7 +394,7 @@ static void control_build(zvp_ui_t *ui, lv_obj_t *page)
     lv_obj_set_style_pad_all(s_ctrl.home_box, 0, 0);
     lv_obj_clear_flag(s_ctrl.home_box, LV_OBJ_FLAG_SCROLLABLE);
 
-    const int expected_rows = (ZVP_FEAT_ZOOM_LEVER ? 4 : 0) + 2 + ((ZVP_FEAT_PALETTE || ZVP_FEAT_LUT) ? 1 : 0);
+    const int expected_rows = (ZVP_FEAT_ZOOM_LEVER ? 4 : 0) + 1 + ((ZVP_FEAT_PALETTE || ZVP_FEAT_LUT) ? 1 : 0);
     const int expected_bots = (ZVP_FEAT_LUT ? 1 : 0) +
                               (ZVP_FEAT_POSE_GUIDE ? 1 : 0) +
                               (ZVP_FEAT_NATIVE_TOUCH ? 1 : 0);
@@ -428,8 +412,6 @@ static void control_build(zvp_ui_t *ui, lv_obj_t *page)
     add_ctrl_row(ZVP_CTRL_ROW_ZOOM_T, ZVP_TR("变焦拨杆 T 端", "Zoom Lever T", "Cần zoom T", "ズームレバー T側", "ก้านซูมฝั่ง T", "Tuas Zoom T"),
                  row_y0 + s_ctrl.row_cnt * row_step, row_h, row_ty);
 #endif
-    add_ctrl_row(ZVP_CTRL_ROW_C1, ZVP_TR("C1 按键唤醒", "C1 Hotkey", "Phím C1", "C1 キー起動", "ปุ่มลัด C1", "Tombol C1"),
-                 row_y0 + s_ctrl.row_cnt * row_step, row_h, row_ty);
 #if ZVP_FEAT_PALETTE || ZVP_FEAT_LUT
     add_ctrl_row(ZVP_CTRL_ROW_FN_LONG, ZVP_TR("Fn 键长按", "Fn Long Press", "Giữ Fn", "Fn キー長押し", "กด Fn ค้าง", "Tahan Tombol Fn"),
                  row_y0 + s_ctrl.row_cnt * row_step, row_h, row_ty);
@@ -675,14 +657,6 @@ static void control_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
             break;
         }
 #endif
-        case ZVP_CTRL_ROW_C1: {
-            bool c1_excl = (rt->input.c1_mode == ZVP_C1_MODE_SHORT_EXCLUSIVE);
-            zvp_ui_set_label_if_changed(lv,
-                                        c1_excl ? ZVP_TR("短按独占开关", "Short Tap", "Nhấn ngắn", "短押し専有", "กดสั้น", "Tekan Singkat")
-                                                : ZVP_TR("长按 1s 呼出", "Hold 1s", "Giữ 1s", "1秒長押し", "กดค้าง 1 วิ", "Tahan 1d"));
-            lv_obj_set_style_text_color(lv, ZVP_COLOR_WHITE, 0);
-            break;
-        }
         case ZVP_CTRL_ROW_SKIP_SQ:
             zvp_ui_set_label_if_changed(lv,
                                         rt->input.skip_sq_enabled

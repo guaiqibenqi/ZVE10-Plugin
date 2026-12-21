@@ -479,14 +479,6 @@ typedef struct zvp_input_state {
     zvp_key_remap_state_t remap_state;
     uint32_t              remap_replay_keycode;
     bool                  remap_defer_press;
-
-    /* 插件菜单呼出键（独立设置）：menu_hotkey_key == 0xFF 时沿用原 C1 唤醒逻辑。
-     * 长按模式：按住 ≥500ms 由 zvp_input_tick 触发，短按松手原样回放原键。 */
-    uint8_t               menu_hotkey_key;   /* zvp_remap_key_t 或 0xFF */
-    bool                  menu_hotkey_long;  /* true=长按呼出，false=短按呼出 */
-    bool                  mhk_is_down;
-    bool                  mhk_long_fired;
-    uint64_t              mhk_press_ms;
 } zvp_input_state_t;
 
 void zvp_input_init(zvp_input_state_t *st, uint32_t c1_keycode);

@@ -134,12 +134,13 @@ typedef struct {
 typedef struct {
     zvp_remap_entry_t keys[ZVP_RK_COUNT];
     /* 插件菜单呼出键（独立设置）：哪个实体键 + 短按还是长按呼出。
-     * menu_hotkey_key == ZVP_REMAP_MENU_HOTKEY_DEFAULT(0xFF) 表示未自定义，沿用原 C1 唤醒逻辑。 */
-    uint8_t menu_hotkey_key;   /* zvp_remap_key_t；0xFF = 默认（C1，沿用 c1_mode） */
-    uint8_t menu_hotkey_long;  /* 0 = 短按呼出，1 = 长按呼出（仅 menu_hotkey_key != 0xFF 有效） */
+     * 呼出键所占用的槽位在 keys[] 中固定写为插件动作「开关插件菜单」，
+     * 该槽位在设置界面中锁定不可再单独编辑；切换呼出键会自动释放旧槽位。 */
+    uint8_t menu_hotkey_key;   /* zvp_remap_key_t，始终有效（默认 C1） */
+    uint8_t menu_hotkey_long;  /* 0 = 短按呼出，1 = 长按呼出 */
 } zvp_key_remap_cfg_t;
 
-#define ZVP_REMAP_MENU_HOTKEY_DEFAULT 0xFFu
+/* 菜单呼出键动作（占位槽位写入的固定动作） */
 
 /* ---------------------------------------------------------------------------
  * 处理结果：输入钩子拿到后决定如何执行
@@ -154,8 +155,21 @@ typedef struct {
  * API
  * ------------------------------------------------------------------------- */
 
-/* 把配置初始化为全「原厂默认」（不改变任何现有行为） */
+/* 把配置初始化为全「原厂默认」（不改变任何现有行为）。
+ * 默认含：MENU 短按/长按=原厂菜单；插件菜单呼出键 = C1 短按。 */
 void zvp_key_remap_reset(zvp_key_remap_cfg_t *cfg);
+
+/* 设置插件菜单呼出键：释放旧槽位（仅当其仍是「开关插件菜单」时），
+ * 将新槽位写入「开关插件菜单」，并同步 menu_hotkey_key/long。MENU 短按不接受。 */
+void zvp_key_remap_set_menu_hotkey(zvp_key_remap_cfg_t *cfg,
+                                   zvp_remap_key_t key,
+                                   bool is_long);
+/* 按 menu_hotkey_key/long 把对应槽位写入「开关插件菜单」（用于加载/初始化后校准） */
+void zvp_key_remap_apply_menu_hotkey(zvp_key_remap_cfg_t *cfg);
+/* 该槽位是否为插件菜单呼出键所占（界面用于锁定短按/长按设置） */
+bool zvp_key_remap_slot_is_menu_hotkey(const zvp_key_remap_cfg_t *cfg,
+                                       zvp_remap_key_t key,
+                                       bool is_long);
 
 /* 键码 -> 逻辑按键槽；返回 false 表示该键不可映射（含所有系统固定键） */
 bool zvp_key_remap_key_from_keycode(uint32_t keycode, zvp_remap_key_t *out_key);

@@ -1129,9 +1129,6 @@ static int mod_input_init(zvp_runtime_t *rt, uint32_t c1_code)
 static bool mod_input_needs_fast_tick(const zvp_runtime_t *rt, uint64_t now_ms)
 {
     (void)now_ms;
-    if (rt->input.mhk_is_down) {
-        return true;
-    }
     for (int i = 0; i < (int)ZVP_RK_COUNT; ++i) {
         if (rt->input.remap_state.down[i]) {
             return true;
@@ -1155,10 +1152,6 @@ static int mod_input_reset_factory(zvp_runtime_t *rt)
     zvp_input_set_skip_sq_enabled(&rt->input, false);
     zvp_key_remap_reset(&rt->input.remap_cfg);
     memset(&rt->input.remap_state, 0, sizeof(rt->input.remap_state));
-    rt->input.menu_hotkey_key = rt->input.remap_cfg.menu_hotkey_key;
-    rt->input.menu_hotkey_long = false;
-    rt->input.mhk_is_down = false;
-    rt->input.mhk_long_fired = false;
 #if ZVP_FEAT_PALETTE
     zvp_input_set_fn_long_mode(&rt->input, ZVP_FN_LONG_PALETTE);
 #else

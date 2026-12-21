@@ -31,8 +31,29 @@ int main(void)
         CHECK(ZVP_RACT_KIND(d.keys[ZVP_RK_MENU].short_act) == ZVP_RKIND_STOCK_FUNC, "MENU short fixed to stock func");
         CHECK(zvp_ract_stock_keycode(d.keys[ZVP_RK_MENU].short_act) == ZVP_KEY_MENU, "MENU short replays stock MENU");
         CHECK(zvp_ract_stock_keycode(d.keys[ZVP_RK_MENU].long_act) == ZVP_KEY_MENU, "MENU long default replay stock MENU");
-        CHECK(d.menu_hotkey_key == ZVP_REMAP_MENU_HOTKEY_DEFAULT, "menu hotkey default is C1 legacy");
-        CHECK(d.keys[ZVP_RK_C1].short_act == ZVP_RACT_DEFAULT && d.keys[ZVP_RK_C1].long_act == ZVP_RACT_DEFAULT, "C1 default unchanged");
+        CHECK(d.menu_hotkey_key == (uint8_t)ZVP_RK_C1 && d.menu_hotkey_long == 0u, "menu hotkey default is C1 short");
+        CHECK(d.keys[ZVP_RK_C1].short_act == zvp_ract_plugin(ZVP_RPF_TOGGLE_MENU), "C1 short occupied by menu hotkey");
+        CHECK(d.keys[ZVP_RK_C1].long_act == ZVP_RACT_DEFAULT, "C1 long default unchanged");
+        CHECK(zvp_key_remap_slot_is_menu_hotkey(&d, ZVP_RK_C1, false), "slot reports hotkey (C1 short)");
+        CHECK(!zvp_key_remap_slot_is_menu_hotkey(&d, ZVP_RK_C1, true), "C1 long not hotkey");
+        /* 切换呼出键：旧槽位释放，新槽位写入；MENU 短按不可作呼出键 */
+        zvp_key_remap_set_menu_hotkey(&d, ZVP_RK_FN, true);
+        CHECK(d.menu_hotkey_key == (uint8_t)ZVP_RK_FN && d.menu_hotkey_long == 1u, "hotkey moved to Fn long");
+        CHECK(d.keys[ZVP_RK_C1].short_act == ZVP_RACT_DEFAULT, "old hotkey slot released");
+        CHECK(d.keys[ZVP_RK_FN].long_act == zvp_ract_plugin(ZVP_RPF_TOGGLE_MENU), "new hotkey slot occupied");
+        zvp_key_remap_set_menu_hotkey(&d, ZVP_RK_MENU, false);
+        CHECK(d.menu_hotkey_key == (uint8_t)ZVP_RK_FN, "MENU short rejected as hotkey");
+    }
+
+    /* --- 长按未配置功能时回落短按功能（按住菜单呼出键仍能用） --- */
+    {
+        zvp_key_remap_cfg_t cfg; zvp_key_remap_state_t st; zvp_remap_result_t r;
+        memset(&st, 0, sizeof(st));
+        zvp_key_remap_reset(&cfg); /* C1 短按=呼出键，长按未配置 */
+        zvp_key_remap_process(&st, &cfg, ZVP_RK_C1, true, 1000, 500, false, &r);
+        CHECK(r.consumed && r.act_mask == 0u, "press consumed");
+        CHECK(zvp_key_remap_process(&st, &cfg, ZVP_RK_C1, false, 1700, 500, false, &r), "long-held release taken");
+        CHECK((r.act_mask & ZVP_ACT_TOGGLE_MENU) != 0u, "long held falls back to short action");
     }
 
     /* --- 动作编码 --- */

@@ -667,7 +667,7 @@ typedef struct zvp_prefs_disk {
     uint8_t  temp_reserved[3];     /* [0]=awb_opt_enabled, [1..2]=保留对齐 */
     /* --- v19 追加区：通用按键自定义（短按/长按）+ 独立菜单呼出键 ---
      * 每键 2 个动作 × 2 字节（小端 uint16，完整保留 kind+val）。
-     * reserved[0] = 插件菜单呼出键（zvp_remap_key_t，0xFF=默认 C1）；[1] = 0 短按 / 1 长按。
+     * reserved[0] = 插件菜单呼出键（zvp_remap_key_t）；[1] = 0 短按 / 1 长按。
      * 最后 1 字节为启用魔数，缺省(0)时全部回落为原厂默认，保证旧配置零行为变化。 */
     uint8_t  keyremap[ZVP_RK_COUNT * 4];
     uint8_t  keyremap_magic;       /* 0xA4 = 用户已配置（采信 keyremap[] 与 reserved[0..1]） */
@@ -886,7 +886,6 @@ void zvp_runtime_save_prefs(void)
         cfg.keyremap_reserved[0] = g_rt.input.remap_cfg.menu_hotkey_key;
         cfg.keyremap_reserved[1] = g_rt.input.remap_cfg.menu_hotkey_long ? 1u : 0u;
         cfg.keyremap_reserved[2] = 0u;
-        if (cfg.keyremap_reserved[0] != ZVP_REMAP_MENU_HOTKEY_DEFAULT) any = true;
         cfg.keyremap_magic = any ? ZVP_KEYREMAP_MAGIC : 0u;
     }
 
@@ -1619,7 +1618,7 @@ static void load_prefs_and_apply(void)
     g_rt.awb_opt_enabled = (cfg.version >= ZVP_PREFS_VERSION_V18) &&
                            (cfg.temp_reserved[0] != 0u);
 #endif
-    /* v19: 通用按键自定义恢复；魔数不符/旧配置一律保持全默认（零行为变化） */
+    /* v19: 通用按键自定义恢复（含插件菜单呼出键槽位）；魔数不符/旧配置保持默认 */
     zvp_key_remap_reset(&g_rt.input.remap_cfg);
     if (cfg.version >= ZVP_PREFS_VERSION && cfg.keyremap_magic == ZVP_KEYREMAP_MAGIC) {
         for (int i = 0; i < (int)ZVP_RK_COUNT; ++i) {
@@ -1633,14 +1632,15 @@ static void load_prefs_and_apply(void)
             g_rt.input.remap_cfg.menu_hotkey_key = hk;
             g_rt.input.remap_cfg.menu_hotkey_long = cfg.keyremap_reserved[1] ? 1u : 0u;
         }
+        /* 按配置把菜单呼出键占用槽位校准为「开关插件菜单」 */
+        zvp_key_remap_apply_menu_hotkey(&g_rt.input.remap_cfg);
+    } else if (g_rt.input.c1_mode == ZVP_C1_MODE_LONG_PRESS) {
+        /* 兼容旧版「C1 长按 1s 唤醒」：迁移为 插件菜单呼出键 = C1 长按 */
+        zvp_key_remap_set_menu_hotkey(&g_rt.input.remap_cfg, ZVP_RK_C1, true);
     }
     /* MENU 键短按固定为原厂菜单，不可被任何配置覆盖（仅长按可自定义） */
     g_rt.input.remap_cfg.keys[ZVP_RK_MENU].short_act = zvp_ract_stock(ZVP_RSF_MENU);
-    /* 同步到输入状态机（供 zvp_input_process_key 的独立菜单呼出键分支使用） */
-    g_rt.input.menu_hotkey_key = g_rt.input.remap_cfg.menu_hotkey_key;
-    g_rt.input.menu_hotkey_long = g_rt.input.remap_cfg.menu_hotkey_long != 0u;
-    g_rt.input.mhk_is_down = false;
-    g_rt.input.mhk_long_fired = false;
+    memset(&g_rt.input.remap_state, 0, sizeof(g_rt.input.remap_state));
 #if ZVP_FEAT_SOUND
     if ((g_rt.shutter_sound_enabled || g_rt.mini_widget_enabled) && !g_rt.sound.prepared) {
         (void)zvp_sound_prepare_current(&g_rt.sound);

@@ -249,7 +249,10 @@ void zvp_ui_build(zvp_ui_t *ui)
         zvp_ui_apply_focus_ring(tb);
         lv_obj_add_event_cb(tb, on_tab_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
 
-        lv_obj_t *lbl = zvp_ui_make_label(tb, k_tab_labels[i], &zvp_font_zh20, ZVP_COLOR_TEXT_SUB);
+        /* 6 页签压缩宽度下，4 字「自定义按键」使用 18px 字体，避免文字超出页签无法显示 */
+        const lv_font_t *tab_lbl_font = (s_vis_page_cnt >= 6 && i == ZVP_PAGE_KEYMAP)
+                                            ? &zvp_font_zh18 : &zvp_font_zh20;
+        lv_obj_t *lbl = zvp_ui_make_label(tb, k_tab_labels[i], tab_lbl_font, ZVP_COLOR_TEXT_SUB);
         lv_obj_center(lbl);
 
         lv_obj_t *ind = lv_obj_create(tb);

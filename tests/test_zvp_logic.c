@@ -419,38 +419,44 @@ static void test_input_c1_and_flip(void)
     zvp_input_state_t st;
     zvp_input_init(&st, ZVP_KEY_C1_DEFAULT);
 
-    /* 1. 默认短按独占模式：按下立即切换并吞掉事件，伴生散焦码 0x15010310 同样被吞掉 */
-    assert(st.c1_mode == ZVP_C1_MODE_SHORT_EXCLUSIVE);
-    uint32_t act = zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, true, 1000);
+    /* 1. 默认：C1 短按为「插件菜单呼出键」槽位；按下暂扣，短按松手时切换菜单并吞掉事件，
+     *    伴生散焦码 0x15010310 同样被吞掉 */
+    assert(zvp_key_remap_slot_is_menu_hotkey(&st.remap_cfg, ZVP_RK_C1, false));
+    uint32_t act = zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, true, 0);
+    assert(act == ZVP_ACT_CONSUME_SYS);
+    assert(!st.menu_visible);
+    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFOCUS_AUX, true, 4) == ZVP_ACT_CONSUME_SYS);
+    act = zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, false, 50);
     assert((act & ZVP_ACT_TOGGLE_MENU) && (act & ZVP_ACT_CONSUME_SYS));
     assert(st.menu_visible);
-    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFOCUS_AUX, true, 1004) == ZVP_ACT_CONSUME_SYS);
-    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, false, 1050) == ZVP_ACT_CONSUME_SYS);
-    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFOCUS_AUX, false, 1054) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFOCUS_AUX, false, 54) == ZVP_ACT_CONSUME_SYS);
 
     /* 再按关闭菜单 */
-    act = zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, true, 1500);
+    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, true, 100) == ZVP_ACT_CONSUME_SYS);
+    act = zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, false, 150);
     assert((act & ZVP_ACT_TOGGLE_MENU) && (act & ZVP_ACT_CONSUME_SYS));
     assert(!st.menu_visible);
-    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, false, 1550) == ZVP_ACT_CONSUME_SYS);
 
-    /* 2. 切换至长按模式：短按(150ms) 按下期间主码与伴生散焦码均暂扣(DEFER)，松手触发回放(REPLAY)激活原厂 */
-    zvp_input_set_c1_mode(&st, ZVP_C1_MODE_LONG_PRESS);
-    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, true, 1800) == (ZVP_ACT_DEFER_C1 | ZVP_ACT_CONSUME_SYS));
-    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFOCUS_AUX, true, 1802) == (ZVP_ACT_DEFER_C1 | ZVP_ACT_CONSUME_SYS));
-    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, false, 1950) == ZVP_ACT_REPLAY_C1);
-    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFOCUS_AUX, false, 1952) == ZVP_ACT_NONE);
-    assert(!st.menu_visible);
-
-    /* 3. 长按模式：按住超 500ms 由 tick 唤醒，松手事件及伴生散焦事件全被吞掉，绝不误触原厂 */
-    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, true, 2000) == (ZVP_ACT_DEFER_C1 | ZVP_ACT_CONSUME_SYS));
-    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFOCUS_AUX, true, 2002) == (ZVP_ACT_DEFER_C1 | ZVP_ACT_CONSUME_SYS));
-    assert(zvp_input_tick(&st, 2499) == ZVP_ACT_NONE);
-    act = zvp_input_tick(&st, 2500);
+    /* 2. 长按未配置功能：按住超过 500ms 松手仍回落短按功能（按住呼出键不会没反应） */
+    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, true, 200) == ZVP_ACT_CONSUME_SYS);
+    act = zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, false, 900);
     assert((act & ZVP_ACT_TOGGLE_MENU) && (act & ZVP_ACT_CONSUME_SYS));
     assert(st.menu_visible);
-    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, false, 2600) == ZVP_ACT_CONSUME_SYS);
-    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFOCUS_AUX, false, 2602) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, true, 1000) == ZVP_ACT_CONSUME_SYS);
+    act = zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, false, 1050);
+    assert(!st.menu_visible);
+
+    /* 3. 长按配置为插件功能：按住超 500ms 由 tick 立即触发；松手及伴生散焦事件全被吞掉 */
+    st.remap_cfg.keys[ZVP_RK_C1].long_act = zvp_ract_plugin(ZVP_RPF_TOGGLE_MENU);
+    memset(&st.remap_state, 0, sizeof(st.remap_state));
+    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, true, 1100) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFOCUS_AUX, true, 1102) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_tick(&st, 1599) == ZVP_ACT_NONE);
+    act = zvp_input_tick(&st, 1600);
+    assert((act & ZVP_ACT_TOGGLE_MENU) && (act & ZVP_ACT_CONSUME_SYS));
+    assert(st.menu_visible);
+    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, false, 1700) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFOCUS_AUX, false, 1702) == ZVP_ACT_CONSUME_SYS);
 
     /* 4. 菜单开启时拦截方向键、OK键、滚轮与触摸，且 MENU 键不关闭菜单（只用 C1 开关） */
     assert(zvp_input_process_key(&st, ZVP_KEY_DOWN, true, 2700) == (ZVP_ACT_NAV_DOWN | ZVP_ACT_CONSUME_SYS));
@@ -485,8 +491,8 @@ static void test_input_c1_and_flip(void)
     assert(pwr_off_seen);
     assert(zvp_input_step_power_state(&pwr_off_seen, 0x15010012u, 0u));
     assert(!pwr_off_seen);
-    /* 重新按 C1 打开菜单继续后续滚轮与触摸测试 */
-    assert((zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, true, 2750) & ZVP_ACT_DEFER_C1) != 0u);
+    /* 重新按 C1（长按插件动作）打开菜单继续后续滚轮与触摸测试 */
+    assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, true, 2750) == ZVP_ACT_CONSUME_SYS);
     assert((zvp_input_tick(&st, 3260) & ZVP_ACT_TOGGLE_MENU) != 0u);
     assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, false, 3300) == ZVP_ACT_CONSUME_SYS);
     assert(st.menu_visible);
