@@ -166,6 +166,7 @@ typedef struct {
     uint32_t act_mask;      /* 插件动作位（交给 zvp_runtime_handle_action_mask） */
     uint32_t replay_keycode;/* 原厂功能要重放的键码；0 = 不重放 */
     bool     consumed;      /* 是否吞掉原始按键事件 */
+    bool     replay_original; /* 短按未配置自定义：回放原按键按下+松开（恢复原厂短按行为） */
 } zvp_remap_result_t;
 
 /* ---------------------------------------------------------------------------

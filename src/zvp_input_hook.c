@@ -1224,6 +1224,11 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
                 st->remap_replay_keycode = rr.replay_keycode;
                 return ZVP_ACT_CONSUME_SYS;
             }
+            if (rr.replay_original) {
+                /* 仅配置了长按自定义、短按未达阈值：以原键码回放按下+松开，保持原厂短按行为 */
+                st->remap_replay_keycode = keycode;
+                return ZVP_ACT_CONSUME_SYS;
+            }
             /* 按下被暂扣：入口层需保存原始按下包，待松手/跨阈值后重放 */
             if (is_press && rr.consumed) {
                 st->remap_defer_press = true;

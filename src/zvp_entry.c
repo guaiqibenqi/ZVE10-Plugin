@@ -1637,8 +1637,8 @@ static void load_prefs_and_apply(void)
     zvp_key_remap_reset(&g_rt.input.remap_cfg);
     if (cfg.version >= ZVP_PREFS_VERSION && cfg.keyremap_magic == ZVP_KEYREMAP_MAGIC) {
         for (int i = 0; i < (int)ZVP_RK_COUNT; ++i) {
-            g_rt.input.remap_cfg.keys[i].short_act =
-                ZVP_KEYREMAP_JOIN(cfg.keyremap[i * 4 + 0], cfg.keyremap[i * 4 + 1]);
+            /* 短按自定义功能已移除：忽略旧配置中的短按动作，稍后仅由菜单呼出键占用短按槽位 */
+            g_rt.input.remap_cfg.keys[i].short_act = ZVP_RACT_DEFAULT;
             g_rt.input.remap_cfg.keys[i].long_act =
                 ZVP_KEYREMAP_JOIN(cfg.keyremap[i * 4 + 2], cfg.keyremap[i * 4 + 3]);
         }

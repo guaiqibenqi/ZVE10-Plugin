@@ -7,11 +7,10 @@
  * 主页（正常布局 640x372）：
  *   可滚动列表：
  *     第 0 行 = 「插件菜单呼出键」当前值（点击进入呼出键选择页）
- *     其后每行 = 一个 ZV-E10 实体按键：键名 | 短按功能 | 长按功能
- *     MENU 键短按固定原厂菜单，短按一列不可进入修改
+ *     第 1 行 = 「Fn 联动」组合键总开关
+ *     第 2..5 行 = 四个组合键（Fn+拨杆 W/T、Fn+C1、Fn+录制键）
+ *     其后每行 = 一个 ZV-E10 实体按键：键名 | 长按功能（短按恢复原厂行为，不再支持自定义）
  * 二级页（子页布局 640x428）：
- *   子页头 + [短按设置] / [长按设置] 两张卡片（MENU 的短按卡片锁定）
- * 三级页（子页布局）：
  *   子页头 + 2 列可滚动动作网格；选中立即写入配置并返回二级页
  * 呼出键页（子页布局）：
  *   子页头 + 2 列可滚动列表「按键 × 短按/长按」，选中立即生效并返回主页
@@ -87,11 +86,9 @@ typedef struct {
 
 static km_ctx_t s_km;
 
-static void enter_seg(zvp_ui_t *ui, zvp_remap_key_t key);
 static void enter_action(zvp_ui_t *ui, uint8_t target);
 static void enter_combo_action(zvp_ui_t *ui, zvp_remap_combo_t combo);
 static void enter_menuhk(zvp_ui_t *ui);
-static void exit_to_action_seg(zvp_ui_t *ui);
 static void exit_to_home(zvp_ui_t *ui, int focus_row);
 
 static bool row_is_key(int r, zvp_remap_key_t *out)
@@ -323,35 +320,11 @@ static void refresh_home(void)
         }
         zvp_remap_key_t key;
         if (!row_is_key(r, &key)) continue;
-        char buf[96], v[64];
-        format_slot_value(key, 0u, v, sizeof(v));
-        snprintf(buf, sizeof(buf), "%s: %s",
-                 ZVP_TR("短按", "Short", "Ngắn", "短押", "กดสั้น", "Singkat"), v);
-        zvp_ui_set_label_if_changed(s_km.row_lbl_b[r], buf);
+        char buf[128], v[64];
         format_slot_value(key, 1u, v, sizeof(v));
         snprintf(buf, sizeof(buf), "%s: %s",
                  ZVP_TR("长按", "Long", "Dài", "長押", "กดค้าง", "Tahan"), v);
-        zvp_ui_set_label_if_changed(s_km.row_lbl_c[r], buf);
-    }
-}
-
-static void refresh_seg(void)
-{
-    zvp_runtime_t *rt = zvp_runtime_get();
-    if (!rt) return;
-    if (s_km.lbl_seg_title) {
-        zvp_ui_set_label_if_changed(s_km.lbl_seg_title,
-                                    zvp_remap_key_label(s_km.cur_key, ZVP_RACT_LANG));
-    }
-    if (s_km.lbl_seg_short_val) {
-        char v[64];
-        format_slot_value(s_km.cur_key, 0u, v, sizeof(v));
-        zvp_ui_set_label_if_changed(s_km.lbl_seg_short_val, v);
-    }
-    if (s_km.lbl_seg_long_val) {
-        char v[64];
-        format_slot_value(s_km.cur_key, 1u, v, sizeof(v));
-        zvp_ui_set_label_if_changed(s_km.lbl_seg_long_val, v);
+        zvp_ui_set_label_if_changed(s_km.row_lbl_b[r], buf);
     }
 }
 
@@ -408,27 +381,10 @@ static void on_row_clicked(lv_event_t *e)
         return;
     }
     zvp_remap_key_t key;
-    if (row_is_key(idx, &key)) enter_seg(&rt->ui, key);
-}
-
-static void on_seg_click(lv_event_t *e)
-{
-    intptr_t which = (intptr_t)lv_event_get_user_data(e);
-    zvp_runtime_t *rt = zvp_runtime_get();
-    if (!rt) return;
-    if (which < 0) {
-        exit_to_home(&rt->ui, KM_ROW_KEY_BASE + (int)s_km.cur_key);
-    } else {
-        if (slot_locked(s_km.cur_key, (uint8_t)which)) return; /* 固定或被呼出键占用 */
-        enter_action(&rt->ui, (uint8_t)which);
+    if (row_is_key(idx, &key)) {
+        s_km.cur_key = key;
+        enter_action(&rt->ui, 1u); /* 短按自定义已移除：直接配置长按动作 */
     }
-}
-
-static void on_seg_back_clicked(lv_event_t *e)
-{
-    (void)e;
-    zvp_runtime_t *rt = zvp_runtime_get();
-    if (rt) exit_to_home(&rt->ui, KM_ROW_KEY_BASE + (int)s_km.cur_key);
 }
 
 static void on_act_back_clicked(lv_event_t *e)
@@ -437,7 +393,7 @@ static void on_act_back_clicked(lv_event_t *e)
     zvp_runtime_t *rt = zvp_runtime_get();
     if (!rt) return;
     if (s_km.editing_combo) exit_to_home(&rt->ui, KM_ROW_COMBO_BASE + (int)s_km.cur_combo);
-    else                    exit_to_action_seg(&rt->ui);
+    else                    exit_to_home(&rt->ui, KM_ROW_KEY_BASE + (int)s_km.cur_key);
 }
 
 static void on_act_click(lv_event_t *e)
@@ -449,8 +405,8 @@ static void on_act_click(lv_event_t *e)
         set_combo_act(s_km.cur_combo, s_km.act_values[idx]);
         exit_to_home(&rt->ui, KM_ROW_COMBO_BASE + (int)s_km.cur_combo);
     } else {
-        set_act(s_km.cur_key, s_km.seg_target, s_km.act_values[idx]);
-        exit_to_action_seg(&rt->ui);
+        set_act(s_km.cur_key, 1u, s_km.act_values[idx]);
+        exit_to_home(&rt->ui, KM_ROW_KEY_BASE + (int)s_km.cur_key);
     }
 }
 
@@ -477,27 +433,13 @@ static void on_hk_click(lv_event_t *e)
 /* ---- 子页切换 ---- */
 static void show_subpage(zvp_ui_t *ui, lv_obj_t **show_box)
 {
-    lv_obj_t *boxes[] = { s_km.home_box, s_km.seg_box, s_km.act_box, s_km.hk_box };
-    for (int i = 0; i < 4; ++i) {
+    lv_obj_t *boxes[] = { s_km.home_box, s_km.act_box, s_km.hk_box };
+    for (int i = 0; i < 3; ++i) {
         if (!boxes[i]) continue;
         if (boxes[i] == *show_box) lv_obj_clear_flag(boxes[i], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(boxes[i], LV_OBJ_FLAG_HIDDEN);
     }
     zvp_ui_shell_set_submode(ui, *show_box != s_km.home_box);
-}
-
-static void enter_seg(zvp_ui_t *ui, zvp_remap_key_t key)
-{
-    s_km.submode = KM_SUB_SEG;
-    s_km.cur_key = key;
-    uint8_t initial = slot_locked(key, 0u) ? 1u : 0u;
-    if (slot_locked(key, initial)) initial = (initial == 0u) ? 1u : 0u;
-    s_km.seg_target = initial;
-    show_subpage(ui, &s_km.seg_box);
-    refresh_seg();
-    zvp_ui_refresh(ui);
-    lv_obj_t *focus = (initial == 0u) ? s_km.btn_seg_short : s_km.btn_seg_long;
-    if (focus) zvp_ui_set_focus_obj(ui, focus);
 }
 
 static void enter_action(zvp_ui_t *ui, uint8_t target)
@@ -585,15 +527,6 @@ static void enter_menuhk(zvp_ui_t *ui)
     }
 }
 
-static void exit_to_action_seg(zvp_ui_t *ui)
-{
-    s_km.submode = KM_SUB_SEG;
-    show_subpage(ui, &s_km.seg_box);
-    refresh_seg();
-    lv_obj_t *focus = (s_km.seg_target == 1u) ? s_km.btn_seg_long : s_km.btn_seg_short;
-    if (focus) zvp_ui_set_focus_obj(ui, focus);
-}
-
 static void exit_to_home(zvp_ui_t *ui, int focus_row)
 {
     s_km.submode = KM_SUB_HOME;
@@ -654,9 +587,7 @@ static void keymap_build(zvp_ui_t *ui, lv_obj_t *page)
     lv_obj_add_flag(s_km.home_box, LV_OBJ_FLAG_SCROLLABLE);
 
     for (int r = 0; r < KM_HOME_ROWS; ++r) {
-        bool is_key_row = (r >= KM_ROW_KEY_BASE);
         bool is_combo_row = (r >= KM_ROW_COMBO_BASE && r < KM_ROW_KEY_BASE);
-        bool wide_row = (!is_key_row);
         const char *row_name;
         if (r == KM_ROW_HOTKEY) {
             row_name = ZVP_TR("插件菜单呼出键", "Menu Hotkey", "Phím menu", "メニュー呼出", "ปุ่มเปิดเมนู", "Tombol Menu");
@@ -681,66 +612,13 @@ static void keymap_build(zvp_ui_t *ui, lv_obj_t *page)
 
         lv_obj_t *lb = zvp_ui_make_label(row, "", &zvp_font_zh18, ZVP_COLOR_FOCUS_AMBER);
         lv_obj_set_pos(lb, 152, 11);
-        lv_obj_set_width(lb, wide_row ? 440 : 216);
+        lv_obj_set_width(lb, 440);
         lv_label_set_long_mode(lb, LV_LABEL_LONG_CLIP);
-
-        lv_obj_t *lc = zvp_ui_make_label(row, "", &zvp_font_zh18, ZVP_COLOR_TEXT_SUB);
-        if (is_key_row) {
-            lv_obj_set_pos(lc, 376, 11);
-            lv_obj_set_width(lc, 220);
-            lv_label_set_long_mode(lc, LV_LABEL_LONG_CLIP);
-        }
 
         s_km.row_btns[r] = row;
         s_km.row_lbl_a[r] = la;
         s_km.row_lbl_b[r] = lb;
-        s_km.row_lbl_c[r] = lc;
         s_km.row_cnt++;
-    }
-
-    /* ---------- 二级页：短按 / 长按选择（640x428 子页布局） ---------- */
-    s_km.seg_box = make_subpage_box(page);
-
-    s_km.seg_head = zvp_ui_make_m1_subhead(s_km.seg_box, "", on_seg_back_clicked, NULL,
-                                           &s_km.btn_seg_back, &s_km.lbl_seg_hint);
-    s_km.lbl_seg_title = lv_obj_get_child(s_km.seg_head, 2);
-    if (s_km.lbl_seg_title) {
-        lv_obj_set_width(s_km.lbl_seg_title, 230);
-        lv_label_set_long_mode(s_km.lbl_seg_title, LV_LABEL_LONG_CLIP);
-    }
-
-    s_km.btn_seg_short = lv_button_create(s_km.seg_box);
-    lv_obj_set_pos(s_km.btn_seg_short, 24, 76);
-    lv_obj_set_size(s_km.btn_seg_short, 592, 104);
-    zvp_ui_style_m1_card(s_km.btn_seg_short, false);
-    lv_obj_add_event_cb(s_km.btn_seg_short, on_seg_click, LV_EVENT_CLICKED, (void *)0);
-    {
-        lv_obj_t *t = zvp_ui_make_label(s_km.btn_seg_short,
-                                        ZVP_TR("短按设置", "Short press", "Cài ngắn", "短押設定", "ตั้งกดสั้น", "Atur Singkat"),
-                                        &zvp_font_zh20, ZVP_COLOR_WHITE);
-        lv_obj_set_pos(t, 20, 14);
-        s_km.lbl_seg_short_val = zvp_ui_make_label(s_km.btn_seg_short, "", &zvp_font_zh18,
-                                                   ZVP_COLOR_FOCUS_AMBER);
-        lv_obj_set_pos(s_km.lbl_seg_short_val, 20, 58);
-        lv_obj_set_width(s_km.lbl_seg_short_val, 552);
-        lv_label_set_long_mode(s_km.lbl_seg_short_val, LV_LABEL_LONG_CLIP);
-    }
-
-    s_km.btn_seg_long = lv_button_create(s_km.seg_box);
-    lv_obj_set_pos(s_km.btn_seg_long, 24, 196);
-    lv_obj_set_size(s_km.btn_seg_long, 592, 104);
-    zvp_ui_style_m1_card(s_km.btn_seg_long, false);
-    lv_obj_add_event_cb(s_km.btn_seg_long, on_seg_click, LV_EVENT_CLICKED, (void *)1);
-    {
-        lv_obj_t *t = zvp_ui_make_label(s_km.btn_seg_long,
-                                        ZVP_TR("长按设置", "Long press", "Cài dài", "長押設定", "ตั้งกดค้าง", "Atur Tahan"),
-                                        &zvp_font_zh20, ZVP_COLOR_WHITE);
-        lv_obj_set_pos(t, 20, 14);
-        s_km.lbl_seg_long_val = zvp_ui_make_label(s_km.btn_seg_long, "", &zvp_font_zh18,
-                                                  ZVP_COLOR_FOCUS_AMBER);
-        lv_obj_set_pos(s_km.lbl_seg_long_val, 20, 58);
-        lv_obj_set_width(s_km.lbl_seg_long_val, 552);
-        lv_label_set_long_mode(s_km.lbl_seg_long_val, LV_LABEL_LONG_CLIP);
     }
 
     /* ---------- 三级页：动作网格（640x428 子页布局） ---------- */
@@ -808,7 +686,6 @@ static void keymap_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
     (void)ui;
     (void)rt;
     if (s_km.submode == KM_SUB_HOME) refresh_home();
-    else if (s_km.submode == KM_SUB_SEG) refresh_seg();
     else if (s_km.submode == KM_SUB_MENUHK) refresh_menuhk();
     else refresh_action();
 }
@@ -842,7 +719,10 @@ static bool keymap_on_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t act_mask)
                     if (rt->input.remap_cfg.combo_enabled != 0u) enter_combo_action(ui, combo);
                 } else {
                     zvp_remap_key_t key;
-                    if (row_is_key(i, &key)) enter_seg(ui, key);
+                    if (row_is_key(i, &key)) {
+                        s_km.cur_key = key;
+                        enter_action(ui, 1u);
+                    }
                 }
             }
         }
@@ -856,45 +736,11 @@ static bool keymap_handle_modal_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t ac
     (void)rt;
     lv_obj_t *cur = ui->focused_obj;
 
-    if (s_km.submode == KM_SUB_SEG) {
-        if (cur == s_km.btn_seg_back) {
-            if (act_mask & (ZVP_ACT_NAV_ENTER | ZVP_ACT_NAV_LEFT)) {
-                exit_to_home(ui, KM_ROW_KEY_BASE + (int)s_km.cur_key);
-            } else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_NAV_RIGHT | ZVP_ACT_DIAL_NEXT)) {
-                zvp_ui_set_focus_obj(ui, slot_locked(s_km.cur_key, 0u) ? s_km.btn_seg_long
-                                                                      : s_km.btn_seg_short);
-            }
-            return true;
-        }
-        if (cur == s_km.btn_seg_short) {
-            if (act_mask & (ZVP_ACT_NAV_ENTER | ZVP_ACT_NAV_RIGHT)) {
-                if (!slot_locked(s_km.cur_key, 0u)) enter_action(ui, 0u);
-            } else if (act_mask & (ZVP_ACT_NAV_UP | ZVP_ACT_DIAL_PREV)) {
-                zvp_ui_set_focus_obj(ui, s_km.btn_seg_back);
-            } else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) {
-                zvp_ui_set_focus_obj(ui, s_km.btn_seg_long);
-            }
-            return true;
-        }
-        if (cur == s_km.btn_seg_long) {
-            if (act_mask & (ZVP_ACT_NAV_ENTER | ZVP_ACT_NAV_RIGHT)) {
-                if (!slot_locked(s_km.cur_key, 1u)) enter_action(ui, 1u);
-            } else if (act_mask & (ZVP_ACT_NAV_UP | ZVP_ACT_DIAL_PREV)) {
-                zvp_ui_set_focus_obj(ui, slot_locked(s_km.cur_key, 0u)
-                                             ? s_km.btn_seg_back : s_km.btn_seg_short);
-            } else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) {
-                zvp_ui_set_focus_obj(ui, s_km.btn_seg_back);
-            }
-            return true;
-        }
-        return true;
-    }
-
     if (s_km.submode == KM_SUB_ACTION) {
         if (cur == s_km.btn_act_back) {
             if (act_mask & (ZVP_ACT_NAV_ENTER | ZVP_ACT_NAV_LEFT)) {
                 if (s_km.editing_combo) exit_to_home(ui, KM_ROW_COMBO_BASE + (int)s_km.cur_combo);
-                else                    exit_to_action_seg(ui);
+                else                    exit_to_home(ui, KM_ROW_KEY_BASE + (int)s_km.cur_key);
             } else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) {
                 if (s_km.act_cnt > 0) zvp_ui_set_focus_obj(ui, s_km.act_btns[0]);
             } else if (act_mask & ZVP_ACT_NAV_RIGHT) {
@@ -912,8 +758,8 @@ static bool keymap_handle_modal_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t ac
                 set_combo_act(s_km.cur_combo, s_km.act_values[cur_idx]);
                 exit_to_home(ui, KM_ROW_COMBO_BASE + (int)s_km.cur_combo);
             } else {
-                set_act(s_km.cur_key, s_km.seg_target, s_km.act_values[cur_idx]);
-                exit_to_action_seg(ui);
+                set_act(s_km.cur_key, 1u, s_km.act_values[cur_idx]);
+                exit_to_home(ui, KM_ROW_KEY_BASE + (int)s_km.cur_key);
             }
         } else if (act_mask & (ZVP_ACT_NAV_UP | ZVP_ACT_DIAL_PREV)) {
             if (cur_idx >= 2) zvp_ui_set_focus_obj(ui, s_km.act_btns[cur_idx - 2]);
@@ -923,7 +769,7 @@ static bool keymap_handle_modal_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t ac
         } else if (act_mask & ZVP_ACT_NAV_LEFT) {
             if ((cur_idx % 2) == 1 && cur_idx > 0) zvp_ui_set_focus_obj(ui, s_km.act_btns[cur_idx - 1]);
             else if (s_km.editing_combo) exit_to_home(ui, KM_ROW_COMBO_BASE + (int)s_km.cur_combo);
-            else exit_to_action_seg(ui);
+            else exit_to_home(ui, KM_ROW_KEY_BASE + (int)s_km.cur_key);
         } else if (act_mask & ZVP_ACT_NAV_RIGHT) {
             if ((cur_idx % 2) == 0 && cur_idx + 1 < s_km.act_cnt) {
                 zvp_ui_set_focus_obj(ui, s_km.act_btns[cur_idx + 1]);

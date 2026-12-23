@@ -417,10 +417,13 @@ bool zvp_key_remap_process(zvp_key_remap_state_t *state,
         }
         return true;
     }
-    /* 短按 */
+    /* 短按：仅菜单呼出键占用短按槽位或旧测试构造时生效；普通按键已取消短按自定义，
+     * 未配置短按时回放原按键事件以恢复原厂短按行为 */
     if (zvp_ract_is_active(short_act)) {
         out->act_mask       = zvp_ract_plugin_mask(short_act);
         out->replay_keycode = zvp_ract_stock_keycode(short_act);
+    } else {
+        out->replay_original = true;
     }
     return true;
 }

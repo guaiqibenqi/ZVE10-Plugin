@@ -113,7 +113,7 @@ int main(void)
         CHECK(r.act_mask == 0u && r.replay_keycode == 0u, "release after long no double fire");
     }
 
-    /* --- 状态机：只配 long，短按松手被吞掉(不透传) --- */
+    /* --- 状态机：只配 long，短按松手回放原按键（恢复原厂短按行为） --- */
     {
         zvp_key_remap_cfg_t cfg; zvp_key_remap_state_t st; zvp_remap_result_t r;
         memset(&st, 0, sizeof(st));
@@ -121,7 +121,8 @@ int main(void)
         cfg.keys[ZVP_RK_PLAY].long_act = menu;
         zvp_key_remap_process(&st, &cfg, ZVP_RK_PLAY, true, 0, 500, false, &r);
         CHECK(zvp_key_remap_process(&st, &cfg, ZVP_RK_PLAY, false, 200, 500, false, &r), "short release taken");
-        CHECK(r.consumed && r.act_mask == 0u && r.replay_keycode == 0u, "short release swallowed");
+        CHECK(r.consumed && r.act_mask == 0u && r.replay_keycode == 0u && r.replay_original,
+              "short release requests original replay");
     }
 
     /* --- 状态机：无配置 -> 不接管 --- */
