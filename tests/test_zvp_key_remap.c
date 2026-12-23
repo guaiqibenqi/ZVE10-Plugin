@@ -164,6 +164,69 @@ int main(void)
         CHECK(zvp_key_remap_process(&st, &cfg, ZVP_RK_C1, false, 150, 500, true, &r) && (r.act_mask & ZVP_ACT_TOGGLE_MENU), "C1 short toggles menu while open");
     }
 
+    /* --- 组合键（Fn 联动）：总开关、4 项独立单一动作、Fn 长按让位 --- */
+    {
+        zvp_key_remap_cfg_t cfg; zvp_remap_result_t r;
+        zvp_key_remap_reset(&cfg);
+        CHECK(!zvp_key_remap_combos_enabled(&cfg), "combos disabled by default");
+        for (int c = 0; c < (int)ZVP_COMBO_COUNT; ++c) {
+            CHECK(zvp_key_remap_combo_act(&cfg, (zvp_remap_combo_t)c) == ZVP_RACT_DEFAULT, "combo default unconfigured");
+        }
+        CHECK(zvp_remap_combo_label(ZVP_COMBO_FN_W, 1) != NULL, "combo label W");
+        CHECK(zvp_remap_combo_label(ZVP_COMBO_FN_REC, 1) != NULL, "combo label REC");
+
+        CHECK(!zvp_key_remap_combo_evaluate(ZVP_RACT_DEFAULT, &r), "default combo not evaluated");
+        CHECK(zvp_key_remap_combo_evaluate(zvp_ract_stock(ZVP_RSF_ISO), &r) && r.replay_keycode == ZVP_KEY_ISO && r.consumed, "combo stock ISO replays");
+        CHECK(zvp_key_remap_combo_evaluate(zvp_ract_plugin(ZVP_RPF_TOGGLE_PALETTE), &r) && (r.act_mask & ZVP_ACT_TOGGLE_PALETTE) && r.consumed, "combo plugin palette");
+        CHECK(zvp_key_remap_combo_evaluate(zvp_ract_disable(), &r) && r.act_mask == 0u && r.replay_keycode == 0u && r.consumed, "combo disable consumes");
+
+        zvp_key_remap_set_combo_act(&cfg, ZVP_COMBO_FN_W, zvp_ract_plugin(ZVP_RPF_LUT_DRAWER));
+        zvp_key_remap_set_combo_act(&cfg, ZVP_COMBO_FN_T, zvp_ract_stock(ZVP_RSF_WB));
+        zvp_key_remap_set_combo_act(&cfg, ZVP_COMBO_FN_C1, zvp_ract_stock(ZVP_RSF_AEL));
+        zvp_key_remap_set_combo_act(&cfg, ZVP_COMBO_FN_REC, zvp_ract_disable());
+        CHECK(zvp_key_remap_combo_act(&cfg, ZVP_COMBO_FN_W) == zvp_ract_plugin(ZVP_RPF_LUT_DRAWER), "combo W set");
+        CHECK(zvp_key_remap_combo_act(&cfg, ZVP_COMBO_FN_T) == zvp_ract_stock(ZVP_RSF_WB), "combo T set");
+        CHECK(zvp_key_remap_combo_act(&cfg, ZVP_COMBO_FN_C1) == zvp_ract_stock(ZVP_RSF_AEL), "combo C1 set");
+        CHECK(zvp_key_remap_combo_act(&cfg, ZVP_COMBO_FN_REC) == zvp_ract_disable(), "combo REC set");
+
+        zvp_key_remap_set_combo_act(&cfg, ZVP_COMBO_FN_W, ZVP_RACT_DEFAULT);
+        cfg.keys[ZVP_RK_FN].short_act = zvp_ract_plugin(ZVP_RPF_TOGGLE_PALETTE);
+        cfg.keys[ZVP_RK_FN].long_act  = zvp_ract_plugin(ZVP_RPF_TOGGLE_MENU);
+        zvp_key_remap_set_combos_enabled(&cfg, true);
+        CHECK(zvp_key_remap_combos_enabled(&cfg), "combos enabled");
+        CHECK(zvp_key_remap_has_custom_any(&cfg, ZVP_RK_FN), "Fn short custom active in combo mode");
+        {
+            zvp_key_remap_state_t st; memset(&st, 0, sizeof(st));
+            CHECK(zvp_key_remap_process(&st, &cfg, ZVP_RK_FN, true, 100, 500, false, &r), "Fn press taken");
+            CHECK(r.act_mask == 0u && r.replay_keycode == 0u, "Fn press deferred no action");
+            CHECK(zvp_key_remap_process(&st, &cfg, ZVP_RK_FN, true, 900, 500, false, &r), "Fn hold repeat taken");
+            CHECK(r.act_mask == 0u && r.replay_keycode == 0u, "Fn combo mode has no long fallback");
+            CHECK(zvp_key_remap_process(&st, &cfg, ZVP_RK_FN, false, 950, 500, false, &r), "Fn release taken");
+            CHECK((r.act_mask & ZVP_ACT_TOGGLE_PALETTE) != 0u, "Fn release triggers short action not long");
+        }
+        {
+            zvp_key_remap_cfg_t c3;
+            zvp_key_remap_reset(&c3);
+            c3.keys[ZVP_RK_FN].long_act = zvp_ract_plugin(ZVP_RPF_TOGGLE_PALETTE);
+            zvp_key_remap_set_combos_enabled(&c3, true);
+            CHECK(!zvp_key_remap_has_custom_any(&c3, ZVP_RK_FN), "Fn long ignored in combo mode");
+        }
+        {
+            zvp_key_remap_cfg_t c4;
+            zvp_key_remap_reset(&c4);
+            zvp_key_remap_set_menu_hotkey(&c4, ZVP_RK_FN, true);
+            CHECK(c4.keys[ZVP_RK_FN].long_act == zvp_ract_plugin(ZVP_RPF_TOGGLE_MENU), "Fn long hotkey assigned");
+            zvp_key_remap_set_combos_enabled(&c4, true);
+            CHECK(c4.menu_hotkey_key == (uint8_t)ZVP_RK_C1 && c4.menu_hotkey_long == 0u, "hotkey falls back to C1 short");
+            CHECK(c4.keys[ZVP_RK_FN].long_act == ZVP_RACT_DEFAULT, "old Fn long hotkey slot released");
+            CHECK(c4.keys[ZVP_RK_C1].short_act == zvp_ract_plugin(ZVP_RPF_TOGGLE_MENU), "C1 short now hotkey");
+            zvp_key_remap_set_menu_hotkey(&c4, ZVP_RK_FN, true);
+            CHECK(c4.menu_hotkey_key == (uint8_t)ZVP_RK_C1, "Fn long rejected while combos enabled");
+            zvp_key_remap_set_combos_enabled(&c4, false);
+            CHECK(!zvp_key_remap_combos_enabled(&c4), "combos disabled again");
+        }
+    }
+
     /* --- 支持性过滤 --- */
     CHECK(zvp_ract_stock_supported(ZVP_RSF_ISO), "ISO supported");
     CHECK(!zvp_ract_stock_supported(ZVP_RSF_METERING), "metering unsupported (no keycode)");

@@ -26,12 +26,19 @@ typedef enum {
 
 #define KM_ACTION_MAX 64
 #define KM_HK_MAX     (ZVP_RK_COUNT * 2)
-#define KM_HOME_ROWS  (1 + ZVP_RK_COUNT) /* 第 0 行 = 插件菜单呼出键 */
+/* 主页行：0=插件菜单呼出键，1=Fn 联动总开关，2..5=四个组合键，其后=10 个实体键 */
+#define KM_ROW_HOTKEY     0
+#define KM_ROW_COMBO_SW   1
+#define KM_ROW_COMBO_BASE 2
+#define KM_ROW_KEY_BASE   (KM_ROW_COMBO_BASE + ZVP_COMBO_COUNT)
+#define KM_HOME_ROWS      (KM_ROW_KEY_BASE + ZVP_RK_COUNT)
 
 typedef struct {
     km_sub_t submode;
     zvp_remap_key_t cur_key;  /* 当前正在编辑的按键 */
     uint8_t seg_target;       /* 0=短按 1=长按 */
+    bool editing_combo;       /* 动作选择页是否正在编辑组合键 */
+    zvp_remap_combo_t cur_combo;
 
     /* 主页 */
     lv_obj_t *home_box;
@@ -82,16 +89,35 @@ static km_ctx_t s_km;
 
 static void enter_seg(zvp_ui_t *ui, zvp_remap_key_t key);
 static void enter_action(zvp_ui_t *ui, uint8_t target);
+static void enter_combo_action(zvp_ui_t *ui, zvp_remap_combo_t combo);
 static void enter_menuhk(zvp_ui_t *ui);
 static void exit_to_action_seg(zvp_ui_t *ui);
-static void exit_to_home(zvp_ui_t *ui, zvp_remap_key_t focus_key);
+static void exit_to_home(zvp_ui_t *ui, int focus_row);
+
+static bool row_is_key(int r, zvp_remap_key_t *out)
+{
+    if (r < KM_ROW_KEY_BASE || r >= KM_HOME_ROWS) return false;
+    if (out) *out = (zvp_remap_key_t)(r - KM_ROW_KEY_BASE);
+    return true;
+}
+
+static bool row_is_combo(int r, zvp_remap_combo_t *out)
+{
+    if (r < KM_ROW_COMBO_BASE || r >= KM_ROW_KEY_BASE) return false;
+    if (out) *out = (zvp_remap_combo_t)(r - KM_ROW_COMBO_BASE);
+    return true;
+}
 
 /* ---- 数据访问 ---- */
-/* 槽位锁定原因：0=可编辑 1=MENU 短按固定原厂菜单 2=被设为插件菜单呼出键占用 */
+/* 槽位锁定原因：0=可编辑 1=MENU 短按固定原厂菜单 2=被设为插件菜单呼出键占用 3=Fn 联动占用长按 */
 static uint8_t slot_lock_reason(zvp_remap_key_t key, uint8_t target)
 {
     if (key == ZVP_RK_MENU && target == 0u) return 1u;
     zvp_runtime_t *rt = zvp_runtime_get();
+    if (rt && rt->input.remap_cfg.combo_enabled != 0u &&
+        key == ZVP_RK_FN && target == 1u) {
+        return 3u;
+    }
     if (rt && zvp_key_remap_slot_is_menu_hotkey(&rt->input.remap_cfg, key, target != 0u)) return 2u;
     return 0u;
 }
@@ -132,6 +158,9 @@ static void format_slot_value(zvp_remap_key_t key, uint8_t target, char *buf, si
                  ZVP_TR("插件菜单呼出键", "Menu Hotkey", "Phím menu", "メニュー呼出", "ปุ่มเปิดเมนู", "Tombol Menu"));
     } else if (r == 1u) {
         snprintf(buf, cap, "%s", zvp_stock_func_label(ZVP_RSF_MENU, ZVP_RACT_LANG));
+    } else if (r == 3u) {
+        snprintf(buf, cap, "%s",
+                 ZVP_TR("Fn 联动", "Fn Combo", "Fn liên kết", "Fn 連動", "Fn เชื่อมโยง", "Fn Kombinasi"));
     } else {
         uint16_t act = current_act(key, target);
         if (act == ZVP_RACT_DEFAULT && key == ZVP_RK_FN && target == 1u) {
@@ -153,6 +182,38 @@ static void set_act(zvp_remap_key_t key, uint8_t target, uint16_t act)
     memset(&rt->input.remap_state, 0, sizeof(rt->input.remap_state));
     zvp_runtime_save_prefs();
     zvp_logf("[keymap] key=%d target=%u act=0x%04x", (int)key, (unsigned)target, (unsigned)act);
+}
+
+static uint16_t current_combo_act(zvp_remap_combo_t combo)
+{
+    zvp_runtime_t *rt = zvp_runtime_get();
+    if (!rt) return ZVP_RACT_DEFAULT;
+    return zvp_key_remap_combo_act(&rt->input.remap_cfg, combo);
+}
+
+static void set_combo_act(zvp_remap_combo_t combo, uint16_t act)
+{
+    zvp_runtime_t *rt = zvp_runtime_get();
+    if (!rt) return;
+    zvp_key_remap_set_combo_act(&rt->input.remap_cfg, combo, act);
+    zvp_runtime_save_prefs();
+    zvp_logf("[keymap] combo=%d act=0x%04x", (int)combo, (unsigned)act);
+}
+
+static void set_combos_enabled(bool enabled)
+{
+    zvp_runtime_t *rt = zvp_runtime_get();
+    if (!rt) return;
+    zvp_key_remap_set_combos_enabled(&rt->input.remap_cfg, enabled);
+    memset(&rt->input.remap_state, 0, sizeof(rt->input.remap_state));
+    rt->input.combo_fn_held = false;
+    rt->input.combo_fn_used = false;
+    rt->input.combo_fn_press_ms = 0u;
+    memset(rt->input.combo_key_fired, 0, sizeof(rt->input.combo_key_fired));
+    memset(rt->input.combo_key_main_down, 0, sizeof(rt->input.combo_key_main_down));
+    memset(rt->input.combo_key_aux_down, 0, sizeof(rt->input.combo_key_aux_down));
+    zvp_runtime_save_prefs();
+    zvp_logf("[keymap] combos_enabled=%u", enabled ? 1u : 0u);
 }
 
 /* 当前插件菜单呼出键（始终有效，默认 C1 短按） */
@@ -214,7 +275,7 @@ static void refresh_home(void)
     zvp_runtime_t *rt = zvp_runtime_get();
     if (!rt) return;
     for (int r = 0; r < s_km.row_cnt; ++r) {
-        if (r == 0) {
+        if (r == KM_ROW_HOTKEY) {
             /* 第 0 行：插件菜单呼出键 */
             zvp_remap_key_t hk;
             bool hk_long;
@@ -227,7 +288,41 @@ static void refresh_home(void)
             zvp_ui_set_label_if_changed(s_km.row_lbl_b[r], buf);
             continue;
         }
-        zvp_remap_key_t key = (zvp_remap_key_t)(r - 1);
+        if (r == KM_ROW_COMBO_SW) {
+            bool en = rt->input.remap_cfg.combo_enabled != 0u;
+            const char *txt = en ? ZVP_TR("已开启", "ON", "Bật", "有効", "เปิด", "ON")
+                                 : ZVP_TR("已关闭", "OFF", "Tắt", "無効", "ปิด", "OFF");
+            zvp_ui_set_label_if_changed(s_km.row_lbl_b[r], txt);
+            zvp_ui_set_text_color_if_changed(s_km.row_lbl_b[r],
+                                             en ? ZVP_COLOR_EDIT_GREEN : ZVP_COLOR_TEXT_SUB);
+            continue;
+        }
+        zvp_remap_combo_t combo;
+        if (row_is_combo(r, &combo)) {
+            char buf[128];
+            if (rt->input.remap_cfg.combo_enabled == 0u) {
+                snprintf(buf, sizeof(buf), "%s",
+                         ZVP_TR("未开启", "Off", "Đang tắt", "無効", "ปิดอยู่", "Mati"));
+            } else {
+                uint16_t act = current_combo_act(combo);
+                if (act == ZVP_RACT_DEFAULT) {
+                    snprintf(buf, sizeof(buf), "%s: %s",
+                             ZVP_TR("动作", "Action", "Hành động", "動作", "การทำงาน", "Aksi"),
+                             zvp_ract_label(ZVP_RACT_DEFAULT, ZVP_RACT_LANG));
+                } else {
+                    snprintf(buf, sizeof(buf), "%s: %s",
+                             ZVP_TR("动作", "Action", "Hành động", "動作", "การทำงาน", "Aksi"),
+                             zvp_ract_label(act, ZVP_RACT_LANG));
+                }
+            }
+            zvp_ui_set_label_if_changed(s_km.row_lbl_b[r], buf);
+            zvp_ui_set_text_color_if_changed(s_km.row_lbl_b[r],
+                                             (rt->input.remap_cfg.combo_enabled != 0u)
+                                                 ? ZVP_COLOR_FOCUS_AMBER : ZVP_COLOR_TEXT_SUB);
+            continue;
+        }
+        zvp_remap_key_t key;
+        if (!row_is_key(r, &key)) continue;
         char buf[96], v[64];
         format_slot_value(key, 0u, v, sizeof(v));
         snprintf(buf, sizeof(buf), "%s: %s",
@@ -260,9 +355,15 @@ static void refresh_seg(void)
     }
 }
 
+static uint16_t current_editing_act(void)
+{
+    if (s_km.editing_combo) return current_combo_act(s_km.cur_combo);
+    return current_act(s_km.cur_key, s_km.seg_target);
+}
+
 static void refresh_action(void)
 {
-    uint16_t cur = current_act(s_km.cur_key, s_km.seg_target);
+    uint16_t cur = current_editing_act();
     for (int i = 0; i < s_km.act_cnt; ++i) {
         bool sel = (s_km.act_values[i] == cur);
         zvp_ui_set_m1_card_active(s_km.act_btns[i], sel);
@@ -290,8 +391,24 @@ static void on_row_clicked(lv_event_t *e)
     int idx = (int)(uintptr_t)lv_event_get_user_data(e);
     zvp_runtime_t *rt = zvp_runtime_get();
     if (!rt || idx < 0 || idx >= s_km.row_cnt) return;
-    if (idx == 0) enter_menuhk(&rt->ui);
-    else enter_seg(&rt->ui, (zvp_remap_key_t)(idx - 1));
+    if (idx == KM_ROW_HOTKEY) {
+        enter_menuhk(&rt->ui);
+        return;
+    }
+    if (idx == KM_ROW_COMBO_SW) {
+        set_combos_enabled(rt->input.remap_cfg.combo_enabled == 0u);
+        refresh_home();
+        zvp_ui_refresh(&rt->ui);
+        return;
+    }
+    zvp_remap_combo_t combo;
+    if (row_is_combo(idx, &combo)) {
+        if (rt->input.remap_cfg.combo_enabled == 0u) return; /* 联动开关关闭时不可配置 */
+        enter_combo_action(&rt->ui, combo);
+        return;
+    }
+    zvp_remap_key_t key;
+    if (row_is_key(idx, &key)) enter_seg(&rt->ui, key);
 }
 
 static void on_seg_click(lv_event_t *e)
@@ -300,7 +417,7 @@ static void on_seg_click(lv_event_t *e)
     zvp_runtime_t *rt = zvp_runtime_get();
     if (!rt) return;
     if (which < 0) {
-        exit_to_home(&rt->ui, s_km.cur_key);
+        exit_to_home(&rt->ui, KM_ROW_KEY_BASE + (int)s_km.cur_key);
     } else {
         if (slot_locked(s_km.cur_key, (uint8_t)which)) return; /* 固定或被呼出键占用 */
         enter_action(&rt->ui, (uint8_t)which);
@@ -311,14 +428,16 @@ static void on_seg_back_clicked(lv_event_t *e)
 {
     (void)e;
     zvp_runtime_t *rt = zvp_runtime_get();
-    if (rt) exit_to_home(&rt->ui, s_km.cur_key);
+    if (rt) exit_to_home(&rt->ui, KM_ROW_KEY_BASE + (int)s_km.cur_key);
 }
 
 static void on_act_back_clicked(lv_event_t *e)
 {
     (void)e;
     zvp_runtime_t *rt = zvp_runtime_get();
-    if (rt) exit_to_action_seg(&rt->ui);
+    if (!rt) return;
+    if (s_km.editing_combo) exit_to_home(&rt->ui, KM_ROW_COMBO_BASE + (int)s_km.cur_combo);
+    else                    exit_to_action_seg(&rt->ui);
 }
 
 static void on_act_click(lv_event_t *e)
@@ -326,15 +445,20 @@ static void on_act_click(lv_event_t *e)
     int idx = (int)(uintptr_t)lv_event_get_user_data(e);
     zvp_runtime_t *rt = zvp_runtime_get();
     if (!rt || idx < 0 || idx >= s_km.act_cnt) return;
-    set_act(s_km.cur_key, s_km.seg_target, s_km.act_values[idx]);
-    exit_to_action_seg(&rt->ui);
+    if (s_km.editing_combo) {
+        set_combo_act(s_km.cur_combo, s_km.act_values[idx]);
+        exit_to_home(&rt->ui, KM_ROW_COMBO_BASE + (int)s_km.cur_combo);
+    } else {
+        set_act(s_km.cur_key, s_km.seg_target, s_km.act_values[idx]);
+        exit_to_action_seg(&rt->ui);
+    }
 }
 
 static void on_hk_back_clicked(lv_event_t *e)
 {
     (void)e;
     zvp_runtime_t *rt = zvp_runtime_get();
-    if (rt) exit_to_home(&rt->ui, ZVP_RK_C1);
+    if (rt) exit_to_home(&rt->ui, KM_ROW_HOTKEY);
 }
 
 static void on_hk_click(lv_event_t *e)
@@ -342,8 +466,12 @@ static void on_hk_click(lv_event_t *e)
     int idx = (int)(uintptr_t)lv_event_get_user_data(e);
     zvp_runtime_t *rt = zvp_runtime_get();
     if (!rt || idx < 0 || idx >= s_km.hk_cnt) return;
+    if (rt->input.remap_cfg.combo_enabled != 0u &&
+        s_km.hk_keys[idx] == ZVP_RK_FN && s_km.hk_longs[idx] != 0u) {
+        return; /* 组合键开启时 Fn 长按不可作呼出键 */
+    }
     set_menu_hotkey(s_km.hk_keys[idx], s_km.hk_longs[idx] != 0u);
-    exit_to_home(&rt->ui, ZVP_RK_C1);
+    exit_to_home(&rt->ui, KM_ROW_HOTKEY);
 }
 
 /* ---- 子页切换 ---- */
@@ -375,6 +503,7 @@ static void enter_seg(zvp_ui_t *ui, zvp_remap_key_t key)
 static void enter_action(zvp_ui_t *ui, uint8_t target)
 {
     if (slot_locked(s_km.cur_key, target)) return;
+    s_km.editing_combo = false;
     s_km.submode = KM_SUB_ACTION;
     s_km.seg_target = target;
     show_subpage(ui, &s_km.act_box);
@@ -390,7 +519,7 @@ static void enter_action(zvp_ui_t *ui, uint8_t target)
     /* 第 0 项固定是「原厂默认/未配置」：Fn 长按场景提示其插件默认（调色盘） */
     if (s_km.act_cnt > 0 && s_km.act_lbls[0]) {
         char dbuf[128];
-        if (s_km.cur_key == ZVP_RK_FN && target == 1u) {
+        if (!s_km.editing_combo && s_km.cur_key == ZVP_RK_FN && target == 1u) {
             snprintf(dbuf, sizeof(dbuf), "%s: %s",
                      ZVP_TR("插件默认", "Plugin default", "Mặc định plugin", "プラグイン既定", "ค่าเริ่มต้นปลั๊กอิน", "Bawaan plugin"),
                      fn_long_default_label());
@@ -403,6 +532,34 @@ static void enter_action(zvp_ui_t *ui, uint8_t target)
 
     /* 焦点落在当前已选动作上，没有匹配则落第一个 */
     uint16_t cur = current_act(s_km.cur_key, target);
+    lv_obj_t *focus = NULL;
+    for (int i = 0; i < s_km.act_cnt; ++i) {
+        if (s_km.act_values[i] == cur) { focus = s_km.act_btns[i]; break; }
+    }
+    if (!focus && s_km.act_cnt > 0) focus = s_km.act_btns[0];
+    if (focus) zvp_ui_set_focus_obj(ui, focus);
+}
+
+static void enter_combo_action(zvp_ui_t *ui, zvp_remap_combo_t combo)
+{
+    zvp_runtime_t *rt = zvp_runtime_get();
+    if (!rt || rt->input.remap_cfg.combo_enabled == 0u) return;
+    s_km.editing_combo = true;
+    s_km.cur_combo = combo;
+    s_km.submode = KM_SUB_ACTION;
+    show_subpage(ui, &s_km.act_box);
+
+    if (s_km.lbl_act_title) {
+        zvp_ui_set_label_if_changed(s_km.lbl_act_title,
+                                    zvp_remap_combo_label(combo, ZVP_RACT_LANG));
+    }
+    if (s_km.act_cnt > 0 && s_km.act_lbls[0]) {
+        zvp_ui_set_label_if_changed(s_km.act_lbls[0],
+                                    zvp_ract_label(ZVP_RACT_DEFAULT, ZVP_RACT_LANG));
+    }
+    refresh_action();
+
+    uint16_t cur = current_combo_act(combo);
     lv_obj_t *focus = NULL;
     for (int i = 0; i < s_km.act_cnt; ++i) {
         if (s_km.act_values[i] == cur) { focus = s_km.act_btns[i]; break; }
@@ -437,13 +594,14 @@ static void exit_to_action_seg(zvp_ui_t *ui)
     if (focus) zvp_ui_set_focus_obj(ui, focus);
 }
 
-static void exit_to_home(zvp_ui_t *ui, zvp_remap_key_t focus_key)
+static void exit_to_home(zvp_ui_t *ui, int focus_row)
 {
     s_km.submode = KM_SUB_HOME;
+    s_km.editing_combo = false;
     show_subpage(ui, &s_km.home_box);
     refresh_home();
-    int row = 1 + (int)focus_key;
-    lv_obj_t *focus = (row >= 1 && row < s_km.row_cnt && s_km.row_btns[row])
+    int row = focus_row;
+    lv_obj_t *focus = (row >= 0 && row < s_km.row_cnt && s_km.row_btns[row])
                           ? s_km.row_btns[row]
                           : (s_km.row_cnt > 0 ? s_km.row_btns[0] : NULL);
     if (focus) zvp_ui_set_focus_obj(ui, focus);
@@ -496,27 +654,38 @@ static void keymap_build(zvp_ui_t *ui, lv_obj_t *page)
     lv_obj_add_flag(s_km.home_box, LV_OBJ_FLAG_SCROLLABLE);
 
     for (int r = 0; r < KM_HOME_ROWS; ++r) {
+        bool is_key_row = (r >= KM_ROW_KEY_BASE);
+        bool is_combo_row = (r >= KM_ROW_COMBO_BASE && r < KM_ROW_KEY_BASE);
+        bool wide_row = (!is_key_row);
+        const char *row_name;
+        if (r == KM_ROW_HOTKEY) {
+            row_name = ZVP_TR("插件菜单呼出键", "Menu Hotkey", "Phím menu", "メニュー呼出", "ปุ่มเปิดเมนู", "Tombol Menu");
+        } else if (r == KM_ROW_COMBO_SW) {
+            row_name = ZVP_TR("Fn 联动", "Fn Combos", "Fn liên kết", "Fn 連動", "Fn เชื่อมโยง", "Fn Kombinasi");
+        } else if (is_combo_row) {
+            row_name = zvp_remap_combo_label((zvp_remap_combo_t)(r - KM_ROW_COMBO_BASE), ZVP_RACT_LANG);
+        } else {
+            row_name = zvp_remap_key_label((zvp_remap_key_t)(r - KM_ROW_KEY_BASE), ZVP_RACT_LANG);
+        }
+
         lv_obj_t *row = lv_button_create(s_km.home_box);
         lv_obj_set_pos(row, 16, 4 + r * 50);
         lv_obj_set_size(row, 608, 46);
         zvp_ui_style_m1_row(row);
         lv_obj_add_event_cb(row, on_row_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)r);
 
-        lv_obj_t *la = zvp_ui_make_label(row,
-                                         r == 0 ? ZVP_TR("插件菜单呼出键", "Menu Hotkey", "Phím menu", "メニュー呼出", "ปุ่มเปิดเมนู", "Tombol Menu")
-                                                : zvp_remap_key_label((zvp_remap_key_t)(r - 1), ZVP_RACT_LANG),
-                                         &zvp_font_zh18, ZVP_COLOR_WHITE);
+        lv_obj_t *la = zvp_ui_make_label(row, row_name, &zvp_font_zh18, ZVP_COLOR_WHITE);
         lv_obj_set_pos(la, 12, 11);
         lv_obj_set_width(la, 138);
         lv_label_set_long_mode(la, LV_LABEL_LONG_CLIP);
 
         lv_obj_t *lb = zvp_ui_make_label(row, "", &zvp_font_zh18, ZVP_COLOR_FOCUS_AMBER);
         lv_obj_set_pos(lb, 152, 11);
-        lv_obj_set_width(lb, r == 0 ? 440 : 216);
+        lv_obj_set_width(lb, wide_row ? 440 : 216);
         lv_label_set_long_mode(lb, LV_LABEL_LONG_CLIP);
 
         lv_obj_t *lc = zvp_ui_make_label(row, "", &zvp_font_zh18, ZVP_COLOR_TEXT_SUB);
-        if (r != 0) {
+        if (is_key_row) {
             lv_obj_set_pos(lc, 376, 11);
             lv_obj_set_width(lc, 220);
             lv_label_set_long_mode(lc, LV_LABEL_LONG_CLIP);
@@ -651,7 +820,6 @@ static lv_obj_t *keymap_initial_focus(void)
 
 static bool keymap_on_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t act_mask)
 {
-    (void)rt;
     if (s_km.submode != KM_SUB_HOME) return false; /* 子页由 handle_modal_key 处理 */
     lv_obj_t *cur = ui->focused_obj;
     for (int i = 0; i < s_km.row_cnt; ++i) {
@@ -662,8 +830,21 @@ static bool keymap_on_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t act_mask)
         } else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) {
             if (i + 1 < s_km.row_cnt) zvp_ui_set_focus_obj(ui, s_km.row_btns[i + 1]);
         } else if (act_mask & (ZVP_ACT_NAV_ENTER | ZVP_ACT_NAV_RIGHT)) {
-            if (i == 0) enter_menuhk(ui);
-            else enter_seg(ui, (zvp_remap_key_t)(i - 1));
+            if (i == KM_ROW_HOTKEY) {
+                enter_menuhk(ui);
+            } else if (i == KM_ROW_COMBO_SW) {
+                set_combos_enabled(rt->input.remap_cfg.combo_enabled == 0u);
+                refresh_home();
+                zvp_ui_refresh(ui);
+            } else {
+                zvp_remap_combo_t combo;
+                if (row_is_combo(i, &combo)) {
+                    if (rt->input.remap_cfg.combo_enabled != 0u) enter_combo_action(ui, combo);
+                } else {
+                    zvp_remap_key_t key;
+                    if (row_is_key(i, &key)) enter_seg(ui, key);
+                }
+            }
         }
         return true;
     }
@@ -678,7 +859,7 @@ static bool keymap_handle_modal_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t ac
     if (s_km.submode == KM_SUB_SEG) {
         if (cur == s_km.btn_seg_back) {
             if (act_mask & (ZVP_ACT_NAV_ENTER | ZVP_ACT_NAV_LEFT)) {
-                exit_to_home(ui, s_km.cur_key);
+                exit_to_home(ui, KM_ROW_KEY_BASE + (int)s_km.cur_key);
             } else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_NAV_RIGHT | ZVP_ACT_DIAL_NEXT)) {
                 zvp_ui_set_focus_obj(ui, slot_locked(s_km.cur_key, 0u) ? s_km.btn_seg_long
                                                                       : s_km.btn_seg_short);
@@ -712,7 +893,8 @@ static bool keymap_handle_modal_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t ac
     if (s_km.submode == KM_SUB_ACTION) {
         if (cur == s_km.btn_act_back) {
             if (act_mask & (ZVP_ACT_NAV_ENTER | ZVP_ACT_NAV_LEFT)) {
-                exit_to_action_seg(ui);
+                if (s_km.editing_combo) exit_to_home(ui, KM_ROW_COMBO_BASE + (int)s_km.cur_combo);
+                else                    exit_to_action_seg(ui);
             } else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) {
                 if (s_km.act_cnt > 0) zvp_ui_set_focus_obj(ui, s_km.act_btns[0]);
             } else if (act_mask & ZVP_ACT_NAV_RIGHT) {
@@ -726,8 +908,13 @@ static bool keymap_handle_modal_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t ac
         }
         if (cur_idx < 0) return true;
         if (act_mask & ZVP_ACT_NAV_ENTER) {
-            set_act(s_km.cur_key, s_km.seg_target, s_km.act_values[cur_idx]);
-            exit_to_action_seg(ui);
+            if (s_km.editing_combo) {
+                set_combo_act(s_km.cur_combo, s_km.act_values[cur_idx]);
+                exit_to_home(ui, KM_ROW_COMBO_BASE + (int)s_km.cur_combo);
+            } else {
+                set_act(s_km.cur_key, s_km.seg_target, s_km.act_values[cur_idx]);
+                exit_to_action_seg(ui);
+            }
         } else if (act_mask & (ZVP_ACT_NAV_UP | ZVP_ACT_DIAL_PREV)) {
             if (cur_idx >= 2) zvp_ui_set_focus_obj(ui, s_km.act_btns[cur_idx - 2]);
             else zvp_ui_set_focus_obj(ui, s_km.btn_act_back);
@@ -735,6 +922,7 @@ static bool keymap_handle_modal_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t ac
             if (cur_idx + 2 < s_km.act_cnt) zvp_ui_set_focus_obj(ui, s_km.act_btns[cur_idx + 2]);
         } else if (act_mask & ZVP_ACT_NAV_LEFT) {
             if ((cur_idx % 2) == 1 && cur_idx > 0) zvp_ui_set_focus_obj(ui, s_km.act_btns[cur_idx - 1]);
+            else if (s_km.editing_combo) exit_to_home(ui, KM_ROW_COMBO_BASE + (int)s_km.cur_combo);
             else exit_to_action_seg(ui);
         } else if (act_mask & ZVP_ACT_NAV_RIGHT) {
             if ((cur_idx % 2) == 0 && cur_idx + 1 < s_km.act_cnt) {
@@ -747,7 +935,7 @@ static bool keymap_handle_modal_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t ac
     if (s_km.submode == KM_SUB_MENUHK) {
         if (cur == s_km.btn_hk_back) {
             if (act_mask & (ZVP_ACT_NAV_ENTER | ZVP_ACT_NAV_LEFT)) {
-                exit_to_home(ui, ZVP_RK_C1);
+                exit_to_home(ui, KM_ROW_HOTKEY);
             } else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT | ZVP_ACT_NAV_RIGHT)) {
                 if (s_km.hk_cnt > 0) zvp_ui_set_focus_obj(ui, s_km.hk_btns[0]);
             }
@@ -759,8 +947,12 @@ static bool keymap_handle_modal_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t ac
         }
         if (cur_idx < 0) return true;
         if (act_mask & ZVP_ACT_NAV_ENTER) {
+            if (s_km.hk_keys[cur_idx] == ZVP_RK_FN && s_km.hk_longs[cur_idx] != 0u &&
+                rt->input.remap_cfg.combo_enabled != 0u) {
+                return true; /* 组合键开启时 Fn 长按不可作呼出键 */
+            }
             set_menu_hotkey(s_km.hk_keys[cur_idx], s_km.hk_longs[cur_idx] != 0u);
-            exit_to_home(ui, ZVP_RK_C1);
+            exit_to_home(ui, KM_ROW_HOTKEY);
         } else if (act_mask & (ZVP_ACT_NAV_UP | ZVP_ACT_DIAL_PREV)) {
             if (cur_idx >= 2) zvp_ui_set_focus_obj(ui, s_km.hk_btns[cur_idx - 2]);
             else zvp_ui_set_focus_obj(ui, s_km.btn_hk_back);
@@ -768,7 +960,7 @@ static bool keymap_handle_modal_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t ac
             if (cur_idx + 2 < s_km.hk_cnt) zvp_ui_set_focus_obj(ui, s_km.hk_btns[cur_idx + 2]);
         } else if (act_mask & ZVP_ACT_NAV_LEFT) {
             if ((cur_idx % 2) == 1 && cur_idx > 0) zvp_ui_set_focus_obj(ui, s_km.hk_btns[cur_idx - 1]);
-            else exit_to_home(ui, ZVP_RK_C1);
+            else exit_to_home(ui, KM_ROW_HOTKEY);
         } else if (act_mask & ZVP_ACT_NAV_RIGHT) {
             if ((cur_idx % 2) == 0 && cur_idx + 1 < s_km.hk_cnt) {
                 zvp_ui_set_focus_obj(ui, s_km.hk_btns[cur_idx + 1]);
@@ -782,7 +974,12 @@ static bool keymap_handle_modal_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t ac
 static void keymap_on_leave(zvp_ui_t *ui, zvp_runtime_t *rt)
 {
     (void)rt;
-    if (s_km.submode != KM_SUB_HOME) exit_to_home(ui, s_km.cur_key);
+    if (s_km.submode == KM_SUB_HOME) return;
+    if (s_km.submode == KM_SUB_ACTION && s_km.editing_combo) {
+        exit_to_home(ui, KM_ROW_COMBO_BASE + (int)s_km.cur_combo);
+    } else {
+        exit_to_home(ui, KM_ROW_KEY_BASE + (int)s_km.cur_key);
+    }
 }
 
 static void keymap_reset_state(void)

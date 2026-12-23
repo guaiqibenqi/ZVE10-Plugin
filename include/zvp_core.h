@@ -479,6 +479,16 @@ typedef struct zvp_input_state {
     zvp_key_remap_state_t remap_state;
     uint32_t              remap_replay_keycode;
     bool                  remap_defer_press;
+    bool                  remap_replay_use_current; /* 组合键重放：用当前事件而非暂存的 Fn 按下包 */
+    bool                  combo_drop_fn_defer;      /* 组合键已触发：entry 丢弃暂扣的 Fn 按下包 */
+
+    /* 组合键（Fn + 拨杆 W/T、C1、录制键）：Fn 物理按住跟踪 + 各组合键按压周期状态 */
+    bool                  combo_fn_held;
+    bool                  combo_fn_used;
+    uint64_t              combo_fn_press_ms;
+    bool                  combo_key_fired[ZVP_COMBO_COUNT];
+    bool                  combo_key_main_down[ZVP_COMBO_COUNT];
+    bool                  combo_key_aux_down[ZVP_COMBO_COUNT];
 } zvp_input_state_t;
 
 void zvp_input_init(zvp_input_state_t *st, uint32_t c1_keycode);

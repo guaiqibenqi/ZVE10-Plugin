@@ -89,8 +89,10 @@ void zvp_key_remap_apply_menu_hotkey(zvp_key_remap_cfg_t *cfg)
 {
     if (!cfg) return;
     if (cfg->menu_hotkey_key >= (uint8_t)ZVP_RK_COUNT ||
-        (cfg->menu_hotkey_key == (uint8_t)ZVP_RK_MENU && cfg->menu_hotkey_long == 0u)) {
-        /* 越界或指向锁定的 MENU 短按：回落到默认 C1 短按 */
+        (cfg->menu_hotkey_key == (uint8_t)ZVP_RK_MENU && cfg->menu_hotkey_long == 0u) ||
+        (cfg->combo_enabled != 0u &&
+         cfg->menu_hotkey_key == (uint8_t)ZVP_RK_FN && cfg->menu_hotkey_long != 0u)) {
+        /* 越界 / 锁定的 MENU 短按 / 组合键开启时的 Fn 长按：回落到默认 C1 短按 */
         cfg->menu_hotkey_key = (uint8_t)ZVP_RK_C1;
         cfg->menu_hotkey_long = 0u;
     }
@@ -106,6 +108,7 @@ void zvp_key_remap_set_menu_hotkey(zvp_key_remap_cfg_t *cfg,
     if (!cfg) return;
     if ((int)key < 0 || (int)key >= (int)ZVP_RK_COUNT) return;
     if (key == ZVP_RK_MENU && !is_long) return; /* MENU 短按固定原厂菜单，不可作为呼出键 */
+    if (cfg->combo_enabled != 0u && key == ZVP_RK_FN && is_long) return; /* 组合键模式下 Fn 长按不可占用 */
     uint8_t old_key = cfg->menu_hotkey_key;
     bool old_long = cfg->menu_hotkey_long != 0u;
     if (old_key < (uint8_t)ZVP_RK_COUNT &&
@@ -130,6 +133,46 @@ bool zvp_key_remap_slot_is_menu_hotkey(const zvp_key_remap_cfg_t *cfg,
     if (!cfg) return false;
     return cfg->menu_hotkey_key == (uint8_t)key &&
            ((cfg->menu_hotkey_long != 0u) == is_long);
+}
+
+void zvp_key_remap_set_combos_enabled(zvp_key_remap_cfg_t *cfg, bool enabled)
+{
+    if (!cfg) return;
+    cfg->combo_enabled = enabled ? 1u : 0u;
+    if (enabled && cfg->menu_hotkey_key == (uint8_t)ZVP_RK_FN && cfg->menu_hotkey_long != 0u) {
+        /* 开启组合键后 Fn 长按不可作呼出键：释放旧槽位并回落默认 C1 短按 */
+        zvp_key_remap_set_menu_hotkey(cfg, ZVP_RK_C1, false);
+    } else {
+        zvp_key_remap_apply_menu_hotkey(cfg);
+    }
+}
+
+bool zvp_key_remap_combos_enabled(const zvp_key_remap_cfg_t *cfg)
+{
+    return cfg && cfg->combo_enabled != 0u;
+}
+
+uint16_t zvp_key_remap_combo_act(const zvp_key_remap_cfg_t *cfg, zvp_remap_combo_t combo)
+{
+    if (!cfg || (int)combo < 0 || (int)combo >= (int)ZVP_COMBO_COUNT) return ZVP_RACT_DEFAULT;
+    return cfg->combo_acts[combo];
+}
+
+void zvp_key_remap_set_combo_act(zvp_key_remap_cfg_t *cfg, zvp_remap_combo_t combo, uint16_t act)
+{
+    if (!cfg || (int)combo < 0 || (int)combo >= (int)ZVP_COMBO_COUNT) return;
+    cfg->combo_acts[combo] = act;
+}
+
+bool zvp_key_remap_combo_evaluate(uint16_t act, zvp_remap_result_t *out)
+{
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    if (act == ZVP_RACT_DEFAULT) return false;
+    out->act_mask       = zvp_ract_plugin_mask(act);
+    out->replay_keycode = zvp_ract_stock_keycode(act);
+    out->consumed       = true;
+    return true;
 }
 
 bool zvp_key_remap_key_from_keycode(uint32_t keycode, zvp_remap_key_t *out_key)
@@ -212,6 +255,11 @@ uint32_t zvp_ract_plugin_mask(uint16_t act)
 bool zvp_key_remap_has_custom_any(const zvp_key_remap_cfg_t *cfg, zvp_remap_key_t key)
 {
     if (!cfg || (int)key < 0 || (int)key >= (int)ZVP_RK_COUNT) return false;
+    if (key == ZVP_RK_FN && cfg->combo_enabled != 0u) {
+        /* 组合键模式下 Fn 长按被联动占用：仅按短按是否配置决定是否接管；
+         * 未配置短按时交回原 Fn 逻辑（输入层在联动模式下负责暂扣/短按回放） */
+        return zvp_ract_is_active(cfg->keys[key].short_act);
+    }
     if (key == ZVP_RK_MENU) {
         /* MENU 短按固定为原厂菜单（虚拟内置）：默认两端都未配置时整键透传；
          * 只要长按配置了动作就需接管（短按按原厂 MENU 处理）。 */
@@ -273,9 +321,17 @@ bool zvp_key_remap_process(zvp_key_remap_state_t *state,
     const zvp_remap_entry_t *e = &cfg->keys[key];
     uint16_t short_act = e->short_act;
     uint16_t long_act  = e->long_act;
+    bool combo_fn = (key == ZVP_RK_FN && cfg->combo_enabled != 0u);
     if (key == ZVP_RK_MENU && !zvp_ract_is_active(short_act)) {
         /* MENU 短按固定为原厂菜单，不可更改 */
         short_act = zvp_ract_stock(ZVP_RSF_MENU);
+    }
+    if (combo_fn) {
+        /* 组合键模式下 Fn 长按不可用（联动修饰键）；无自定义短按则整键让回原逻辑 */
+        long_act = ZVP_RACT_DEFAULT;
+        if (!zvp_ract_is_active(short_act)) {
+            return false;
+        }
     }
     if (!zvp_ract_is_active(short_act) && !zvp_ract_is_active(long_act)) {
         return false;
@@ -303,6 +359,11 @@ bool zvp_key_remap_process(zvp_key_remap_state_t *state,
             *down = true;
             *fired = false;
             *press_ms = now_ms;
+            out->consumed = true;
+            return true;
+        }
+        if (combo_fn) {
+            /* 组合键模式下按住 Fn 仅作修饰：不触发长按/回落短按，等待组合键或松手 */
             out->consumed = true;
             return true;
         }
@@ -335,6 +396,14 @@ bool zvp_key_remap_process(zvp_key_remap_state_t *state,
 
     if (was_fired) {
         /* 长按已在 press/tick 阶段触发过 */
+        return true;
+    }
+    if (combo_fn) {
+        /* 组合键模式下 Fn 松手（未触发组合键）：触发自定义短按，否则由调用方回放原 Fn */
+        if (zvp_ract_is_active(short_act)) {
+            out->act_mask       = zvp_ract_plugin_mask(short_act);
+            out->replay_keycode = zvp_ract_stock_keycode(short_act);
+        }
         return true;
     }
     if (held >= long_press_ms) {
@@ -419,6 +488,17 @@ const char *zvp_plugin_func_label(zvp_remap_plugin_func_t func, int lang)
     case ZVP_RPF_MODE_DIAL:         return pick_lang(lang,"模式拨盘","Mode dial","Chế độ","モードダイヤル","หมุนโหมด","Dial Mode");
     case ZVP_RPF_CLOSE_MENU:        return pick_lang(lang,"关闭菜单","Close menu","Đóng menu","メニュー閉じる","ปิดเมนู","Tutup Menu");
     default:                        return "?";
+    }
+}
+
+const char *zvp_remap_combo_label(zvp_remap_combo_t combo, int lang)
+{
+    switch (combo) {
+    case ZVP_COMBO_FN_W:  return pick_lang(lang,"Fn+拨杆 W","Fn+Lever W","Fn+Cần W","Fn+レバー W","Fn+ก้าน W","Fn+Tuas W");
+    case ZVP_COMBO_FN_T:  return pick_lang(lang,"Fn+拨杆 T","Fn+Lever T","Fn+Cần T","Fn+レバー T","Fn+ก้าน T","Fn+Tuas T");
+    case ZVP_COMBO_FN_C1: return pick_lang(lang,"Fn+C1","Fn+C1","Fn+C1","Fn+C1","Fn+C1","Fn+C1");
+    case ZVP_COMBO_FN_REC:return pick_lang(lang,"Fn+录制键","Fn+REC","Fn+Nút quay","Fn+録画","Fn+ปุ่มบันทึก","Fn+Tombol Rekam");
+    default:              return "?";
     }
 }
 

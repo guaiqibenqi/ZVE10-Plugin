@@ -130,9 +130,26 @@ typedef struct {
     uint16_t long_act;    /* 长按动作编码 */
 } zvp_remap_entry_t;
 
+/* ---------------------------------------------------------------------------
+ * 组合键（Fn 联动）：需开启组合键开关后生效；每个组合键单一动作（ZVP_RACT_*）。
+ * 值稳定，作为持久化下标，只能在 COUNT 之前追加。
+ * ------------------------------------------------------------------------- */
+typedef enum {
+    ZVP_COMBO_FN_W = 0,   /* 按住 Fn + 变焦拨杆 W 端 */
+    ZVP_COMBO_FN_T,       /* 按住 Fn + 变焦拨杆 T 端 */
+    ZVP_COMBO_FN_C1,      /* 按住 Fn + C1 键 */
+    ZVP_COMBO_FN_REC,     /* 按住 Fn + 录制键 */
+    ZVP_COMBO_COUNT
+} zvp_remap_combo_t;
+
 /* 全部可映射按键配置（持久化布局，逐项顺序与 zvp_remap_key_t 一致） */
 typedef struct {
     zvp_remap_entry_t keys[ZVP_RK_COUNT];
+    /* 组合键配置：各单一 16 位动作，0=未配置（保持原行为）。
+     * combo_enabled 为总开关：关闭时全部组合键不生效且 Fn 长按照旧；
+     * 开启后 Fn 作为组合修饰键，Fn 长按不可自定义且不再触发。 */
+    uint16_t combo_acts[ZVP_COMBO_COUNT];
+    uint8_t  combo_enabled; /* 0=关闭（默认），1=开启 */
     /* 插件菜单呼出键（独立设置）：哪个实体键 + 短按还是长按呼出。
      * 呼出键所占用的槽位在 keys[] 中固定写为插件动作「开关插件菜单」，
      * 该槽位在设置界面中锁定不可再单独编辑；切换呼出键会自动释放旧槽位。 */
@@ -229,6 +246,18 @@ bool zvp_key_remap_action_allowed_in_menu(uint16_t act);
 /* 菜单打开时专用于菜单导航/既有行为的按键（方向键/中央键/MENU/回放/删除）：
  * 即使被设为呼出键或配置了自定义动作，也不应拦截，保证上下左右导航不受影响。 */
 bool zvp_key_remap_menu_nav_key(zvp_remap_key_t key);
+
+/* ---- 组合键（Fn + W/T/C1/录制键）---- */
+/* 组合键开关：开启时若菜单呼出键占用 Fn 长按，自动回落为默认 C1 短按并释放旧槽位 */
+void zvp_key_remap_set_combos_enabled(zvp_key_remap_cfg_t *cfg, bool enabled);
+bool zvp_key_remap_combos_enabled(const zvp_key_remap_cfg_t *cfg);
+/* 读取/写入组合键动作（act=0 恢复未配置） */
+uint16_t zvp_key_remap_combo_act(const zvp_key_remap_cfg_t *cfg, zvp_remap_combo_t combo);
+void zvp_key_remap_set_combo_act(zvp_key_remap_cfg_t *cfg, zvp_remap_combo_t combo, uint16_t act);
+/* 评估组合键动作：未配置返回 false；配置了则填充重放键码/插件掩码并标记 consumed */
+bool zvp_key_remap_combo_evaluate(uint16_t act, zvp_remap_result_t *out);
+/* 组合键名称（多语言） */
+const char *zvp_remap_combo_label(zvp_remap_combo_t combo, int lang);
 
 #ifdef __cplusplus
 }

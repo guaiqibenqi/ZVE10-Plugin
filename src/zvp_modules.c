@@ -1225,6 +1225,14 @@ static int mod_input_reset_factory(zvp_runtime_t *rt)
     zvp_input_set_skip_sq_enabled(&rt->input, false);
     zvp_key_remap_reset(&rt->input.remap_cfg);
     memset(&rt->input.remap_state, 0, sizeof(rt->input.remap_state));
+    rt->input.combo_fn_held = false;
+    rt->input.combo_fn_used = false;
+    rt->input.combo_fn_press_ms = 0u;
+    memset(rt->input.combo_key_fired, 0, sizeof(rt->input.combo_key_fired));
+    memset(rt->input.combo_key_main_down, 0, sizeof(rt->input.combo_key_main_down));
+    memset(rt->input.combo_key_aux_down, 0, sizeof(rt->input.combo_key_aux_down));
+    rt->input.combo_drop_fn_defer = false;
+    rt->input.remap_replay_use_current = false;
 #if ZVP_FEAT_PALETTE
     zvp_input_set_fn_long_mode(&rt->input, ZVP_FN_LONG_PALETTE);
 #else

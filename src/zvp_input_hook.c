@@ -1037,6 +1037,110 @@ static uint32_t remap_toggle_menu_act(zvp_input_state_t *st)
     return ret;
 }
 
+/* 组合键（Fn 联动）生效的拍摄上下文：插件菜单/抽屉、回放、原厂菜单、拨盘、姿势引导中不拦截 */
+static bool fn_combo_context_ok(const zvp_input_state_t *st)
+{
+    return !st->menu_visible && !st->lut_drawer_open && !st->playback_active &&
+           !st->native_ui_open && !st->mode_dial_visible && !st->mode_dial_applying &&
+           !st->pose_active;
+}
+
+/* 处理 Fn 组合键（Fn+拨杆 W/T、Fn+C1、Fn+录制键）。
+ * 返回 true 表示当前按键事件已由组合键接管（结果含 CONSUME_SYS / 动作位 / 重放键码）。 */
+static bool process_fn_combo_key(zvp_input_state_t *st, uint32_t keycode,
+                                 bool is_press, uint32_t *out_act)
+{
+    if (!st || !out_act || st->remap_cfg.combo_enabled == 0u) {
+        return false;
+    }
+    zvp_remap_combo_t combo;
+    bool is_aux = false;
+    if (keycode == ZVP_KEY_ZOOM_W) {
+        combo = ZVP_COMBO_FN_W;
+    } else if (keycode == ZVP_KEY_ZOOM_W_AUX) {
+        combo = ZVP_COMBO_FN_W;
+        is_aux = true;
+    } else if (keycode == ZVP_KEY_ZOOM_T) {
+        combo = ZVP_COMBO_FN_T;
+    } else if (keycode == ZVP_KEY_ZOOM_T_AUX) {
+        combo = ZVP_COMBO_FN_T;
+        is_aux = true;
+    } else if (keycode == st->c1_keycode) {
+        combo = ZVP_COMBO_FN_C1;
+    } else if (keycode == ZVP_KEY_C1_DEFOCUS_AUX) {
+        combo = ZVP_COMBO_FN_C1;
+        is_aux = true;
+    } else if (keycode == ZVP_KEY_MOVIE) {
+        combo = ZVP_COMBO_FN_REC;
+    } else {
+        return false;
+    }
+    *out_act = ZVP_ACT_NONE;
+
+    /* 已经由组合键接管：吞掉该按压周期的按下/伴生/松开全部事件 */
+    if (st->combo_key_fired[combo]) {
+        if (is_press) {
+            if (is_aux) st->combo_key_aux_down[combo] = true;
+            else        st->combo_key_main_down[combo] = true;
+        } else {
+            if (is_aux) st->combo_key_aux_down[combo] = false;
+            else        st->combo_key_main_down[combo] = false;
+            if (!st->combo_key_main_down[combo] && !st->combo_key_aux_down[combo]) {
+                st->combo_key_fired[combo] = false;
+            }
+        }
+        *out_act = ZVP_ACT_CONSUME_SYS;
+        return true;
+    }
+
+    if (!st->combo_fn_held || !fn_combo_context_ok(st)) {
+        return false;
+    }
+    uint16_t act = zvp_key_remap_combo_act(&st->remap_cfg, combo);
+    if (act == ZVP_RACT_DEFAULT) {
+        return false; /* 未配置该组合键：保持原有 Fn/拨杆行为 */
+    }
+    if (is_aux) {
+        /* 伴生 +4 包（或 C1 散焦辅码）：Fn 按住时直接吞掉，等主包触发 */
+        if (is_press) {
+            st->combo_key_aux_down[combo] = true;
+        } else {
+            st->combo_key_aux_down[combo] = false;
+        }
+        *out_act = ZVP_ACT_CONSUME_SYS;
+        return true;
+    }
+    if (!is_press) {
+        return false; /* 未在按下时触发（如按下时 Fn 未按住）：松开按原逻辑 */
+    }
+
+    zvp_remap_result_t rr;
+    if (!zvp_key_remap_combo_evaluate(act, &rr)) {
+        return false;
+    }
+    st->combo_key_fired[combo] = true;
+    st->combo_key_main_down[combo] = true;
+    st->combo_fn_used = true;
+    /* 取消本次 Fn 按住的长按、短按与原厂回放 */
+    st->fn_long_fired = true;
+    st->remap_state.long_fired[ZVP_RK_FN] = true;
+    st->combo_drop_fn_defer = true;
+
+    uint32_t out = rr.act_mask | ZVP_ACT_CONSUME_SYS;
+    if (rr.act_mask & ZVP_ACT_TOGGLE_MENU) {
+        out = (out & ~(uint32_t)ZVP_ACT_TOGGLE_MENU) | remap_toggle_menu_act(st);
+    }
+    if (rr.act_mask & ZVP_ACT_CLOSE_MENU) {
+        st->menu_visible = false;
+    }
+    if (rr.replay_keycode != 0u) {
+        st->remap_replay_keycode = rr.replay_keycode;
+        st->remap_replay_use_current = true;
+    }
+    *out_act = out;
+    return true;
+}
+
 uint32_t zvp_input_process_key(zvp_input_state_t *st,
                                uint32_t keycode,
                                bool is_press,
@@ -1075,6 +1179,31 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
 
     st->remap_replay_keycode = 0u;
     st->remap_defer_press = false;
+    st->remap_replay_use_current = false;
+    st->combo_drop_fn_defer = false;
+
+    /* 物理 Fn 按住跟踪（组合键修饰键）：与 Fn 自身是否自定义/被拦截无关 */
+    if (keycode == ZVP_KEY_FN) {
+        if (is_press) {
+            if (!st->combo_fn_held) {
+                st->combo_fn_held = true;
+                st->combo_fn_press_ms = now_ms;
+                st->combo_fn_used = false;
+            }
+        } else {
+            st->combo_fn_held = false;
+            st->combo_fn_used = false;
+            st->combo_fn_press_ms = 0u;
+        }
+    }
+
+    /* ---- Fn 组合键（联动）拦截：优先于普通按键自定义/原逻辑 ---- */
+    {
+        uint32_t combo_act = ZVP_ACT_NONE;
+        if (process_fn_combo_key(st, keycode, is_press, &combo_act)) {
+            return combo_act;
+        }
+    }
 
     /* ---- 通用按键自定义（短按/长按，含「插件菜单呼出键」占用槽位）--------
      * 在既有按键逻辑之前查表。仅当该实体键配置了自定义动作（或被设为菜单呼出键）时才接管；
@@ -1143,7 +1272,12 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
 #if ZVP_FEAT_SAFETY_SHUTTER
         want_safety_fn = (st->safety_hotkey == 3u && !ui_active && !st->playback_active);
 #endif
-        if (!want_fn_long && !want_safety_fn) {
+        bool combo_defer = (st->remap_cfg.combo_enabled != 0u);
+        if (combo_defer) {
+            /* 组合键开启：Fn 仅作联动修饰键，Fn 长按（调色盘/滤镜/LUT）停用且不可自定义 */
+            want_fn_long = false;
+        }
+        if (!want_fn_long && !want_safety_fn && !combo_defer) {
             if (!is_press && st->fn_is_down) {
                 bool was_long = st->fn_long_fired;
                 st->fn_is_down = false;
@@ -1151,6 +1285,14 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
                 return was_long ? ZVP_ACT_CONSUME_SYS : ZVP_ACT_REPLAY_FN;
             }
             return ZVP_ACT_NONE;
+        }
+        if (combo_defer && ui_active) {
+            /* 菜单/抽屉打开时组合键不生效：Fn 仅吞掉，不暂扣也不回放原厂 Fn */
+            if (!is_press) {
+                st->fn_is_down = false;
+                st->fn_long_fired = false;
+            }
+            return ZVP_ACT_CONSUME_SYS;
         }
         uint32_t act = ZVP_ACT_NONE;
         if (want_fn_long) {
@@ -1175,9 +1317,11 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
                 }
             } else {
                 bool was_down = st->fn_is_down;
+                bool was_fired = st->fn_long_fired;
                 st->fn_is_down = false;
                 st->fn_long_fired = false;
-                act = was_down ? ZVP_ACT_REPLAY_FN : ZVP_ACT_NONE;
+                act = was_down ? (was_fired ? ZVP_ACT_CONSUME_SYS : ZVP_ACT_REPLAY_FN)
+                               : ZVP_ACT_NONE;
             }
         }
 #if ZVP_FEAT_PALETTE
@@ -1377,6 +1521,7 @@ uint32_t zvp_input_tick(zvp_input_state_t *st, uint64_t now_ms)
     /* 通用按键自定义：长按动作绑定插件功能时，跨过阈值即由 tick 触发（无需设备重复按下事件）。
      * 原厂功能重放需要保存的原始按下包与本次回调，由松手/下一次按下事件路径完成，这里跳过。 */
     for (int rk_i = 0; rk_i < (int)ZVP_RK_COUNT; ++rk_i) {
+        if (rk_i == (int)ZVP_RK_FN && st->remap_cfg.combo_enabled != 0u) continue;
         if (!st->remap_state.down[rk_i] || st->remap_state.long_fired[rk_i]) continue;
         uint16_t la = st->remap_cfg.keys[rk_i].long_act;
         if (!zvp_ract_is_active(la) || ZVP_RACT_KIND(la) != ZVP_RKIND_PLUGIN) continue;
@@ -1396,7 +1541,8 @@ uint32_t zvp_input_tick(zvp_input_state_t *st, uint64_t now_ms)
         }
     }
 #if ZVP_FEAT_PALETTE || ZVP_FEAT_LUT
-    if (st->fn_long_mode != ZVP_FN_LONG_OFF && st->fn_is_down && !st->fn_long_fired &&
+    if (st->fn_long_mode != ZVP_FN_LONG_OFF && st->remap_cfg.combo_enabled == 0u &&
+        st->fn_is_down && !st->fn_long_fired &&
         now_ms >= st->fn_press_ms &&
         (now_ms - st->fn_press_ms) >= ZVP_C1_LONG_PRESS_MS) {
         st->fn_long_fired = true;

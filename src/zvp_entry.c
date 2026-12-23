@@ -159,7 +159,8 @@ static const zvp_boot_guard_ops_t s_bg_ops = {
 #define ZVP_PREFS_VERSION_V17 17u
 #define ZVP_PREFS_VERSION_V18 18u
 #define ZVP_PREFS_VERSION_V19 19u
-#define ZVP_PREFS_VERSION     19u
+#define ZVP_PREFS_VERSION_V20 20u
+#define ZVP_PREFS_VERSION     20u
 #define ZVP_KEYREMAP_MAGIC    0xA4u /* v2 布局：实体键表 + 16 位动作 + 独立菜单呼出键 */
 #define ZVP_KEYREMAP_LO(a)    ((uint8_t)((uint16_t)(a) & 0xFFu))
 #define ZVP_KEYREMAP_HI(a)    ((uint8_t)(((uint16_t)(a) >> 8) & 0xFFu))
@@ -672,11 +673,16 @@ typedef struct zvp_prefs_disk {
     uint8_t  keyremap[ZVP_RK_COUNT * 4];
     uint8_t  keyremap_magic;       /* 0xA4 = 用户已配置（采信 keyremap[] 与 reserved[0..1]） */
     uint8_t  keyremap_reserved[3]; /* [0]=menu_hotkey_key, [1]=menu_hotkey_long, [2]=保留 */
+    /* --- v20 追加区：Fn 联动组合键总开关与 4 个单一动作（W/T/C1/录制键）---
+     * combo_acts 与 zvp_remap_combo_t 下标一致；0=未配置。combo_enabled=0 时完全保持旧行为。 */
+    uint8_t  combo_enabled;
+    uint8_t  combo_reserved[3];
+    uint16_t combo_acts[ZVP_COMBO_COUNT];
 } zvp_prefs_disk_t;
 
-/* v14=v13+8B, v15=v14+4B, v16=v15+8B, v17=v16+8B, v18=v17+4B, v19=v18+44B(10键×4+魔数1+对齐3) */
-_Static_assert(sizeof(zvp_prefs_disk_t) == sizeof(zvp_prefs_disk_v13_t) + 76u,
-               "v19 prefs must only append 44 bytes after the v18 layout");
+/* v14=v13+8B, v15=v14+4B, v16=v15+8B, v17=v16+8B, v18=v17+4B, v19=v18+44B, v20=v19+12B(开关4+动作8) */
+_Static_assert(sizeof(zvp_prefs_disk_t) == sizeof(zvp_prefs_disk_v13_t) + 88u,
+               "v20 prefs must only append 12 bytes after the v19 layout");
 
 static size_t prefs_expected_size_for_version(uint32_t version)
 {
@@ -694,11 +700,12 @@ static size_t prefs_expected_size_for_version(uint32_t version)
         case ZVP_PREFS_VERSION_V11: return sizeof(zvp_prefs_disk_v11_t);
         case ZVP_PREFS_VERSION_V12: return sizeof(zvp_prefs_disk_v12_t);
         case ZVP_PREFS_VERSION_V13: return sizeof(zvp_prefs_disk_v13_t);
-        case ZVP_PREFS_VERSION_V14: return sizeof(zvp_prefs_disk_t) - 68u;
-        case ZVP_PREFS_VERSION_V15: return sizeof(zvp_prefs_disk_t) - 64u;
-        case ZVP_PREFS_VERSION_V16: return sizeof(zvp_prefs_disk_t) - 56u;
-        case ZVP_PREFS_VERSION_V17: return sizeof(zvp_prefs_disk_t) - 48u;
-        case ZVP_PREFS_VERSION_V18: return sizeof(zvp_prefs_disk_t) - 44u;
+        case ZVP_PREFS_VERSION_V14: return sizeof(zvp_prefs_disk_t) - 80u;
+        case ZVP_PREFS_VERSION_V15: return sizeof(zvp_prefs_disk_t) - 76u;
+        case ZVP_PREFS_VERSION_V16: return sizeof(zvp_prefs_disk_t) - 68u;
+        case ZVP_PREFS_VERSION_V17: return sizeof(zvp_prefs_disk_t) - 60u;
+        case ZVP_PREFS_VERSION_V18: return sizeof(zvp_prefs_disk_t) - 56u;
+        case ZVP_PREFS_VERSION_V19: return sizeof(zvp_prefs_disk_t) - 12u;
         case ZVP_PREFS_VERSION:     return sizeof(zvp_prefs_disk_t);
         default:                   return 0u;
     }
@@ -887,6 +894,14 @@ void zvp_runtime_save_prefs(void)
         cfg.keyremap_reserved[1] = g_rt.input.remap_cfg.menu_hotkey_long ? 1u : 0u;
         cfg.keyremap_reserved[2] = 0u;
         cfg.keyremap_magic = any ? ZVP_KEYREMAP_MAGIC : 0u;
+    }
+    /* v20: 组合键总开关与 4 个单一动作（独立于 keyremap 魔数，哪怕只配了组合键也保存） */
+    cfg.combo_enabled = g_rt.input.remap_cfg.combo_enabled ? 1u : 0u;
+    cfg.combo_reserved[0] = 0u;
+    cfg.combo_reserved[1] = 0u;
+    cfg.combo_reserved[2] = 0u;
+    for (int ci = 0; ci < (int)ZVP_COMBO_COUNT; ++ci) {
+        cfg.combo_acts[ci] = g_rt.input.remap_cfg.combo_acts[ci];
     }
 
     int fd = open(ZVP_PREFS_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -1637,6 +1652,13 @@ static void load_prefs_and_apply(void)
     } else if (g_rt.input.c1_mode == ZVP_C1_MODE_LONG_PRESS) {
         /* 兼容旧版「C1 长按 1s 唤醒」：迁移为 插件菜单呼出键 = C1 长按 */
         zvp_key_remap_set_menu_hotkey(&g_rt.input.remap_cfg, ZVP_RK_C1, true);
+    }
+    /* v20: 组合键恢复（旧配置回落默认关闭/未配置） */
+    if (cfg.version >= ZVP_PREFS_VERSION_V20) {
+        for (int ci = 0; ci < (int)ZVP_COMBO_COUNT; ++ci) {
+            g_rt.input.remap_cfg.combo_acts[ci] = cfg.combo_acts[ci];
+        }
+        zvp_key_remap_set_combos_enabled(&g_rt.input.remap_cfg, cfg.combo_enabled != 0u);
     }
     /* MENU 键短按固定为原厂菜单（虚拟内置，不落盘；仅长按可自定义） */
     g_rt.input.remap_cfg.keys[ZVP_RK_MENU].short_act = ZVP_RACT_DEFAULT;
@@ -3740,6 +3762,12 @@ static int dispatch_key_entry_impl(const char *cb_tag, bool is_snd, void *fn_ptr
                 s_remap_press_valid = true;
             }
         }
+        /* 组合键已触发：丢弃暂扣的 Fn 按下包与可能残留的暂存按下包，避免组合键后误回放 Fn */
+        if (g_rt.input.combo_drop_fn_defer) {
+            g_rt.input.combo_drop_fn_defer = false;
+            s_defer_cnt[ZVP_DEFER_CHAN_FN] = 0u;
+            s_remap_press_valid = false;
+        }
         uint32_t remap_kc = 0u;
         if (kact & (ZVP_ACT_ZOOM_W_REMAP | ZVP_ACT_ZOOM_T_REMAP)) {
             bool is_w = (kact & ZVP_ACT_ZOOM_W_REMAP) != 0u;
@@ -3752,11 +3780,12 @@ static int dispatch_key_entry_impl(const char *cb_tag, bool is_snd, void *fn_ptr
             uint32_t kc = g_rt.input.remap_replay_keycode;
             g_rt.input.remap_replay_keycode = 0u;
             zvp_infra_input_event_t press_ev;
-            if (s_remap_press_valid) {
+            if (s_remap_press_valid && !g_rt.input.remap_replay_use_current) {
                 press_ev = s_remap_press.ev;
             } else {
                 press_ev = *ev;
             }
+            g_rt.input.remap_replay_use_current = false;
             press_ev.w0 = kc;
             press_ev.w2 = 1u; /* 按下沿 */
             zvp_infra_input_event_t rel_ev = *ev;
@@ -4238,6 +4267,8 @@ static bool mode_dial_filter_create_event(uint32_t ev32)
     /* 旁路 createEvent 不承接自定义按键重放（本路径无 fn_ptr/dev），清掉标记避免泄漏到后续主事件 */
     g_rt.input.remap_replay_keycode = 0u;
     g_rt.input.remap_defer_press = false;
+    g_rt.input.remap_replay_use_current = false;
+    g_rt.input.combo_drop_fn_defer = false;
     enqueue_mode_dial_actions(kact, is_press, now);
     enqueue_action_mask(kact);
     static uint32_t s_overlay_key_logs = 0u;
@@ -4380,6 +4411,8 @@ void *_ZN12InputService11createEventEmh(void *self, unsigned long ev_id, unsigne
             uint32_t kact = zvp_input_process_key(&g_rt.input, ZVP_KEY_ENTER, is_press, zvp_monotonic_ms());
             g_rt.input.remap_replay_keycode = 0u;
             g_rt.input.remap_defer_press = false;
+            g_rt.input.remap_replay_use_current = false;
+            g_rt.input.combo_drop_fn_defer = false;
             if (kact != ZVP_ACT_NONE) {
                 enqueue_action_mask(kact);
             }
