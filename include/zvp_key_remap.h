@@ -155,6 +155,9 @@ typedef struct {
      * 该槽位在设置界面中锁定不可再单独编辑；切换呼出键会自动释放旧槽位。 */
     uint8_t menu_hotkey_key;   /* zvp_remap_key_t，始终有效（默认 C1） */
     uint8_t menu_hotkey_long;  /* 0 = 短按呼出，1 = 长按呼出 */
+    /* ---- 运行时解析字段（不落盘）：原厂功能实际重放键码 ---- */
+    uint32_t stock_replay_kc[ZVP_RSF_COUNT]; /* 物理键=键码；可分配功能=虚拟槽键码；0=不可用 */
+    bool     stock_kc_ready;                 /* true 按 stock_replay_kc 解析；false 回退直接键码表 */
 } zvp_key_remap_cfg_t;
 
 /* 菜单呼出键动作（占位槽位写入的固定动作） */
@@ -205,6 +208,11 @@ bool     zvp_ract_is_active(uint16_t act);
 uint32_t zvp_ract_stock_keycode(uint16_t act);
 /* 该原厂功能是否有可用键码（菜单里过滤掉不支持的项） */
 bool     zvp_ract_stock_supported(zvp_remap_stock_func_t func);
+/* 该原厂功能是否为「可分配功能」（机身无对应实体键，需占虚拟槽位绑定 FuncID） */
+bool     zvp_ract_stock_needs_vslot(zvp_remap_stock_func_t func);
+/* 取可分配功能的虚拟槽 FuncID（still/movie）；非可分配功能返回 false */
+bool     zvp_ract_stock_vslot_fids(zvp_remap_stock_func_t func,
+                                   uint8_t *still_fid, uint8_t *movie_fid);
 /* 插件功能 -> act_mask；其余返回 0 */
 uint32_t zvp_ract_plugin_mask(uint16_t act);
 
@@ -257,6 +265,8 @@ uint16_t zvp_key_remap_combo_act(const zvp_key_remap_cfg_t *cfg, zvp_remap_combo
 void zvp_key_remap_set_combo_act(zvp_key_remap_cfg_t *cfg, zvp_remap_combo_t combo, uint16_t act);
 /* 评估组合键动作：未配置返回 false；配置了则填充重放键码/插件掩码并标记 consumed */
 bool zvp_key_remap_combo_evaluate(uint16_t act, zvp_remap_result_t *out);
+bool zvp_key_remap_combo_evaluate_cfg(const zvp_key_remap_cfg_t *cfg, uint16_t act,
+                                      zvp_remap_result_t *out);
 /* 组合键名称（多语言） */
 const char *zvp_remap_combo_label(zvp_remap_combo_t combo, int lang);
 

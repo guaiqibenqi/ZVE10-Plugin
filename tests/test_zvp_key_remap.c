@@ -71,6 +71,35 @@ int main(void)
     CHECK(ZVP_RACT_KIND(iso) == ZVP_RKIND_STOCK_FUNC, "stock kind");
     CHECK(zvp_ract_stock_keycode(iso) == ZVP_KEY_ISO, "stock ISO keycode");
     CHECK(zvp_ract_is_active(iso), "stock active");
+    CHECK(zvp_ract_stock_needs_vslot(ZVP_RSF_ISO), "ISO is assignable func needing virtual slot");
+    CHECK(zvp_ract_stock_needs_vslot(ZVP_RSF_EXP_FOCUS), "EXP_FOCUS needs virtual slot");
+    CHECK(!zvp_ract_stock_needs_vslot(ZVP_RSF_MENU), "MENU direct physical key");
+    CHECK(!zvp_ract_stock_needs_vslot(ZVP_RSF_PLAY), "PLAY direct physical key");
+    {
+        uint8_t sf = 0u, mf = 0u;
+        CHECK(zvp_ract_stock_vslot_fids(ZVP_RSF_EXP_FOCUS, &sf, &mf) &&
+              sf == ZVP_CUST_FID_FOCUS_MAG_S && mf == ZVP_CUST_FID_FOCUS_MAG_M,
+              "EXP_FOCUS virtual slot FuncIDs");
+        CHECK(!zvp_ract_stock_vslot_fids(ZVP_RSF_MENU, &sf, &mf), "MENU has no virtual slot FuncID");
+    }
+    {
+        /* 运行时槽位解析就绪：原厂可分配功能重放虚拟槽键码而非直接键码 */
+        zvp_key_remap_cfg_t c; zvp_key_remap_state_t st; zvp_remap_result_t r;
+        zvp_key_remap_reset(&c);
+        c.stock_kc_ready = true;
+        c.stock_replay_kc[ZVP_RSF_ISO] = ZVP_KEY_CUSTOM4;
+        c.keys[ZVP_RK_PLAY].long_act = iso;
+        memset(&st, 0, sizeof(st));
+        CHECK(zvp_key_remap_process(&st, &c, ZVP_RK_PLAY, true, 0, 500, false, &r), "press taken");
+        CHECK(zvp_key_remap_process(&st, &c, ZVP_RK_PLAY, false, 600, 500, false, &r), "long release");
+        CHECK(r.replay_keycode == ZVP_KEY_CUSTOM4, "long stock replay uses virtual slot keycode");
+        /* 无可用槽位（0）时原厂功能不重放 */
+        c.stock_replay_kc[ZVP_RSF_ISO] = 0u;
+        memset(&st, 0, sizeof(st));
+        zvp_key_remap_process(&st, &c, ZVP_RK_PLAY, true, 0, 500, false, &r);
+        zvp_key_remap_process(&st, &c, ZVP_RK_PLAY, false, 600, 500, false, &r);
+        CHECK(r.replay_keycode == 0u, "missing virtual slot yields no replay");
+    }
     CHECK(!zvp_ract_is_active(ZVP_RACT_DEFAULT), "default inactive");
 
     uint16_t menu = zvp_ract_plugin(ZVP_RPF_TOGGLE_MENU);

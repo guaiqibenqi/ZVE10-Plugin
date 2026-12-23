@@ -333,6 +333,8 @@ typedef struct zvp_zoom_slot_plan {
     uint8_t  vslot_used;                                   /* bit i = 槽 i 被占用 */
     uint8_t  vslot_still_fid[ZVP_ZOOM_VSLOT_COUNT];
     uint8_t  vslot_movie_fid[ZVP_ZOOM_VSLOT_COUNT];
+    /* 自定义按键/组合键所用原厂功能解析后的重放键码（可分配功能=虚拟槽键码，0=不可用） */
+    uint32_t remap_stock_kc[ZVP_RSF_COUNT];
 } zvp_zoom_slot_plan_t;
 
 /* 按脏位掩码仅还原实际被插件占用改写过的虚拟槽 Backup 值（未改写槽位零写入） */
@@ -355,6 +357,15 @@ int zvp_zoom_sync_slots(const zvp_wifi5g_platform_ops_t *ops,
                         zvp_zoom_before_write_fn before_write_cb,
                         void *cb_user,
                         bool *out_prefs_dirty);
+/* 同时为自定义按键/组合键占用的原厂功能分配虚拟槽并同步 Backup */
+int zvp_zoom_sync_slots_keymap(const zvp_wifi5g_platform_ops_t *ops,
+                               zvp_zoom_func_t w_func,
+                               zvp_zoom_func_t t_func,
+                               const zvp_key_remap_cfg_t *keymap,
+                               zvp_zoom_bk_state_t *bk_state,
+                               zvp_zoom_before_write_fn before_write_cb,
+                               void *cb_user,
+                               bool *out_prefs_dirty);
 
 typedef struct zvp_mode_dial_lever {
     bool down;
@@ -514,6 +525,14 @@ void zvp_input_set_safety_hotkey(zvp_input_state_t *st, uint8_t hk);
 void zvp_zoom_build_slot_plan(zvp_zoom_func_t w_func,
                               zvp_zoom_func_t t_func,
                               zvp_zoom_slot_plan_t *out_plan);
+/* 在变焦拨杆用槽基础上，继续为按键自定义/组合键绑定的原厂可分配功能分配虚拟槽 */
+void zvp_zoom_build_slot_plan_keymap(zvp_zoom_func_t w_func,
+                                     zvp_zoom_func_t t_func,
+                                     const zvp_key_remap_cfg_t *keymap,
+                                     zvp_zoom_slot_plan_t *out_plan);
+/* 当前是否还能把该原厂功能绑定到按键（已有槽位/可新占槽/直接物理键） */
+bool zvp_input_keymap_stock_assignable(const zvp_input_state_t *st,
+                                       zvp_remap_stock_func_t func);
 zvp_zoom_func_t zvp_zoom_migrate_v5_func(uint8_t old_v5);
 /* 把已删除的枚举值（虚拟C2=8 / 虚拟C3=9）回退为原厂默认；
  * 其它合法值原样返回。用于读旧 prefs 与输入状态归一。 */

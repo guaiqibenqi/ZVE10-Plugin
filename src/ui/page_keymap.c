@@ -177,6 +177,8 @@ static void set_act(zvp_remap_key_t key, uint8_t target, uint16_t act)
     if (target == 0u) rt->input.remap_cfg.keys[key].short_act = act;
     else              rt->input.remap_cfg.keys[key].long_act  = act;
     memset(&rt->input.remap_state, 0, sizeof(rt->input.remap_state));
+    /* 原厂可分配功能需要虚拟槽位：改配置后立即重算槽位并写 Backup，刷新重放键码表 */
+    (void)zvp_runtime_sync_zoom_backup();
     zvp_runtime_save_prefs();
     zvp_logf("[keymap] key=%d target=%u act=0x%04x", (int)key, (unsigned)target, (unsigned)act);
 }
@@ -193,6 +195,7 @@ static void set_combo_act(zvp_remap_combo_t combo, uint16_t act)
     zvp_runtime_t *rt = zvp_runtime_get();
     if (!rt) return;
     zvp_key_remap_set_combo_act(&rt->input.remap_cfg, combo, act);
+    (void)zvp_runtime_sync_zoom_backup();
     zvp_runtime_save_prefs();
     zvp_logf("[keymap] combo=%d act=0x%04x", (int)combo, (unsigned)act);
 }
@@ -209,6 +212,7 @@ static void set_combos_enabled(bool enabled)
     memset(rt->input.combo_key_fired, 0, sizeof(rt->input.combo_key_fired));
     memset(rt->input.combo_key_main_down, 0, sizeof(rt->input.combo_key_main_down));
     memset(rt->input.combo_key_aux_down, 0, sizeof(rt->input.combo_key_aux_down));
+    (void)zvp_runtime_sync_zoom_backup();
     zvp_runtime_save_prefs();
     zvp_logf("[keymap] combos_enabled=%u", enabled ? 1u : 0u);
 }

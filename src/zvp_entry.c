@@ -927,35 +927,42 @@ static void sync_zoom_before_write_cb(void *user_data)
 
 int zvp_runtime_sync_zoom_backup(void)
 {
-#if ZVP_FEAT_ZOOM_LEVER
     uint8_t prev_mask = g_rt.zoom_bk.written_mask;
     bool prefs_dirty = false;
     zvp_wifi5g_platform_ops_t wops;
     zvp_bridge_init_platform(&wops, NULL);
-    int err = zvp_zoom_sync_slots(&wops,
-                                  g_rt.input.zoom_w_func,
-                                  g_rt.input.zoom_t_func,
-                                  &g_rt.zoom_bk,
-                                  sync_zoom_before_write_cb,
-                                  NULL,
-                                  &prefs_dirty);
+    int err = zvp_zoom_sync_slots_keymap(&wops,
+                                         g_rt.input.zoom_w_func,
+                                         g_rt.input.zoom_t_func,
+                                         &g_rt.input.remap_cfg,
+                                         &g_rt.zoom_bk,
+                                         sync_zoom_before_write_cb,
+                                         NULL,
+                                         &prefs_dirty);
     if (prefs_dirty) {
         zvp_runtime_save_prefs();
     }
-    if (prev_mask != g_rt.zoom_bk.written_mask || g_rt.zoom_bk.written_mask != 0u || err != 0) {
-        zvp_zoom_slot_plan_t plan;
-        zvp_zoom_build_slot_plan(g_rt.input.zoom_w_func, g_rt.input.zoom_t_func, &plan);
-        zvp_logf("zoom_bk sync: w_kc=0x%x t_kc=0x%x used=0x%x wmask=0x%x orig=(%02x/%02x,%02x/%02x) rc=%d",
+    /* 同步解析结果到运行时配置：按键/组合键绑定的原厂功能重放实际使用的键码
+     * （可分配功能走虚拟槽键码，实体键直接物理键码；无可用槽位时为 0） */
+    zvp_zoom_slot_plan_t plan;
+    zvp_zoom_build_slot_plan_keymap(g_rt.input.zoom_w_func, g_rt.input.zoom_t_func,
+                                    &g_rt.input.remap_cfg, &plan);
+    memcpy(g_rt.input.remap_cfg.stock_replay_kc, plan.remap_stock_kc,
+           sizeof(plan.remap_stock_kc));
+    g_rt.input.remap_cfg.stock_kc_ready = true;
+    if (prev_mask != g_rt.zoom_bk.written_mask || g_rt.zoom_bk.written_mask != 0u || err != 0 ||
+        plan.remap_stock_kc[ZVP_RSF_ISO] != 0u || plan.remap_stock_kc[ZVP_RSF_EXP_FOCUS] != 0u) {
+        zvp_logf("zoom_bk sync: w_kc=0x%x t_kc=0x%x used=0x%x wmask=0x%x orig=(%02x/%02x,%02x/%02x) kc(ISO=0x%x,WB=0x%x,AEL=0x%x,EXP=0x%x) rc=%d",
                  (unsigned)plan.w_keycode, (unsigned)plan.t_keycode,
                  (unsigned)plan.vslot_used, (unsigned)g_rt.zoom_bk.written_mask,
                  g_rt.zoom_bk.orig[0], g_rt.zoom_bk.orig[1],
-                 g_rt.zoom_bk.orig[2], g_rt.zoom_bk.orig[3], err);
+                 g_rt.zoom_bk.orig[2], g_rt.zoom_bk.orig[3],
+                 (unsigned)plan.remap_stock_kc[ZVP_RSF_ISO],
+                 (unsigned)plan.remap_stock_kc[ZVP_RSF_WB],
+                 (unsigned)plan.remap_stock_kc[ZVP_RSF_AEL],
+                 (unsigned)plan.remap_stock_kc[ZVP_RSF_EXP_FOCUS], err);
     }
     return err;
-#else
-    (void)sync_zoom_before_write_cb;
-    return 0;
-#endif
 }
 
 /* ============================================================================

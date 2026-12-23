@@ -64,6 +64,65 @@ bool zvp_ract_stock_supported(zvp_remap_stock_func_t f)
     return stock_keycode(f) != 0u;
 }
 
+bool zvp_ract_stock_needs_vslot(zvp_remap_stock_func_t f)
+{
+    switch (f) {
+    case ZVP_RSF_ISO:
+    case ZVP_RSF_WB:
+    case ZVP_RSF_AEL:
+    case ZVP_RSF_AF_MF:
+    case ZVP_RSF_EXP_COMP:
+    case ZVP_RSF_METERING:
+    case ZVP_RSF_DRIVE:
+    case ZVP_RSF_CREATIVE_STYLE:
+    case ZVP_RSF_PICTURE_PROFILE:
+    case ZVP_RSF_FOCUS_MODE:
+    case ZVP_RSF_FOCUS_AREA:
+    case ZVP_RSF_PEAKING:
+    case ZVP_RSF_ZEBRA:
+    case ZVP_RSF_EXP_FOCUS:
+        return true;
+    default:
+        return false; /* MENU/PLAY/DELETE/DISP 等有实体键码，可直接重放 */
+    }
+}
+
+bool zvp_ract_stock_vslot_fids(zvp_remap_stock_func_t f,
+                               uint8_t *still_fid, uint8_t *movie_fid)
+{
+    uint8_t sf = 0u, mf = 0u;
+    switch (f) {
+    case ZVP_RSF_ISO:             sf = ZVP_CUST_FID_ISO;             mf = ZVP_CUST_FID_ISO;             break;
+    case ZVP_RSF_WB:              sf = ZVP_CUST_FID_WB;              mf = ZVP_CUST_FID_WB;              break;
+    case ZVP_RSF_AEL:             sf = ZVP_CUST_FID_AEL_TOGGLE_S;    mf = ZVP_CUST_FID_AEL_TOGGLE_M;    break;
+    case ZVP_RSF_AF_MF:           sf = ZVP_CUST_FID_AFMF_TOGGLE;     mf = ZVP_CUST_FID_AFMF_TOGGLE;     break;
+    case ZVP_RSF_EXP_COMP:        sf = ZVP_CUST_FID_EXP_COMP;        mf = ZVP_CUST_FID_EXP_COMP;        break;
+    case ZVP_RSF_METERING:        sf = ZVP_CUST_FID_METERING;        mf = ZVP_CUST_FID_METERING;        break;
+    case ZVP_RSF_DRIVE:           sf = ZVP_CUST_FID_DRIVE_MODE;      mf = ZVP_CUST_FID_DRIVE_MODE;      break;
+    case ZVP_RSF_CREATIVE_STYLE:  sf = ZVP_CUST_FID_CREATIVE_STYLE;  mf = ZVP_CUST_FID_CREATIVE_STYLE;  break;
+    case ZVP_RSF_PICTURE_PROFILE: sf = ZVP_CUST_FID_PICTURE_PROFILE; mf = ZVP_CUST_FID_PICTURE_PROFILE; break;
+    case ZVP_RSF_FOCUS_MODE:      sf = ZVP_CUST_FID_FOCUS_MODE;      mf = ZVP_CUST_FID_FOCUS_MODE;      break;
+    case ZVP_RSF_FOCUS_AREA:      sf = ZVP_CUST_FID_FOCUS_AREA;      mf = ZVP_CUST_FID_FOCUS_AREA;      break;
+    case ZVP_RSF_PEAKING:         sf = ZVP_CUST_FID_PEAKING_S;       mf = ZVP_CUST_FID_PEAKING_M;       break;
+    case ZVP_RSF_ZEBRA:           sf = ZVP_CUST_FID_ZEBRA_S;         mf = ZVP_CUST_FID_ZEBRA_M;         break;
+    case ZVP_RSF_EXP_FOCUS:       sf = ZVP_CUST_FID_FOCUS_MAG_S;     mf = ZVP_CUST_FID_FOCUS_MAG_M;     break;
+    default:                      return false;
+    }
+    if (still_fid) *still_fid = sf;
+    if (movie_fid) *movie_fid = mf;
+    return true;
+}
+
+/* 原厂功能实际重放键码：运行时优先用虚拟槽解析表，未就绪/单元测试回退直接键码表 */
+static uint32_t stock_replay_keycode(const zvp_key_remap_cfg_t *cfg, uint16_t act)
+{
+    if (ZVP_RACT_KIND(act) != ZVP_RKIND_STOCK_FUNC) return 0u;
+    uint8_t v = (uint8_t)ZVP_RACT_VAL(act);
+    if (v >= (uint8_t)ZVP_RSF_COUNT) return 0u;
+    if (cfg && cfg->stock_kc_ready) return cfg->stock_replay_kc[v];
+    return zvp_ract_stock_keycode(act);
+}
+
 /* ---------------------------------------------------------------------------
  * 基础 API
  * ------------------------------------------------------------------------- */
@@ -164,15 +223,21 @@ void zvp_key_remap_set_combo_act(zvp_key_remap_cfg_t *cfg, zvp_remap_combo_t com
     cfg->combo_acts[combo] = act;
 }
 
-bool zvp_key_remap_combo_evaluate(uint16_t act, zvp_remap_result_t *out)
+bool zvp_key_remap_combo_evaluate_cfg(const zvp_key_remap_cfg_t *cfg, uint16_t act,
+                                      zvp_remap_result_t *out)
 {
     if (!out) return false;
     memset(out, 0, sizeof(*out));
     if (act == ZVP_RACT_DEFAULT) return false;
     out->act_mask       = zvp_ract_plugin_mask(act);
-    out->replay_keycode = zvp_ract_stock_keycode(act);
+    out->replay_keycode = stock_replay_keycode(cfg, act);
     out->consumed       = true;
     return true;
+}
+
+bool zvp_key_remap_combo_evaluate(uint16_t act, zvp_remap_result_t *out)
+{
+    return zvp_key_remap_combo_evaluate_cfg(NULL, act, out);
 }
 
 bool zvp_key_remap_key_from_keycode(uint32_t keycode, zvp_remap_key_t *out_key)
@@ -371,11 +436,11 @@ bool zvp_key_remap_process(zvp_key_remap_state_t *state,
             *fired = true;
             if (zvp_ract_is_active(long_act)) {
                 out->act_mask       = zvp_ract_plugin_mask(long_act);
-                out->replay_keycode = zvp_ract_stock_keycode(long_act);
+                out->replay_keycode = stock_replay_keycode(cfg, long_act);
             } else if (zvp_ract_is_active(short_act)) {
                 /* 长按未配置：按住跨阈值时等同短按功能，避免按住时没反应 */
                 out->act_mask       = zvp_ract_plugin_mask(short_act);
-                out->replay_keycode = zvp_ract_stock_keycode(short_act);
+                out->replay_keycode = stock_replay_keycode(cfg, short_act);
             }
             out->consumed = true;
             return true;
@@ -402,7 +467,7 @@ bool zvp_key_remap_process(zvp_key_remap_state_t *state,
         /* 组合键模式下 Fn 松手（未触发组合键）：触发自定义短按，否则由调用方回放原 Fn */
         if (zvp_ract_is_active(short_act)) {
             out->act_mask       = zvp_ract_plugin_mask(short_act);
-            out->replay_keycode = zvp_ract_stock_keycode(short_act);
+            out->replay_keycode = stock_replay_keycode(cfg, short_act);
         }
         return true;
     }
@@ -410,10 +475,10 @@ bool zvp_key_remap_process(zvp_key_remap_state_t *state,
         /* 松手时才刚过阈值：优先长按，未配置长按则回落短按（避免按住时无反应） */
         if (zvp_ract_is_active(long_act)) {
             out->act_mask       = zvp_ract_plugin_mask(long_act);
-            out->replay_keycode = zvp_ract_stock_keycode(long_act);
+            out->replay_keycode = stock_replay_keycode(cfg, long_act);
         } else if (zvp_ract_is_active(short_act)) {
             out->act_mask       = zvp_ract_plugin_mask(short_act);
-            out->replay_keycode = zvp_ract_stock_keycode(short_act);
+            out->replay_keycode = stock_replay_keycode(cfg, short_act);
         }
         return true;
     }
@@ -421,7 +486,7 @@ bool zvp_key_remap_process(zvp_key_remap_state_t *state,
      * 未配置短按时回放原按键事件以恢复原厂短按行为 */
     if (zvp_ract_is_active(short_act)) {
         out->act_mask       = zvp_ract_plugin_mask(short_act);
-        out->replay_keycode = zvp_ract_stock_keycode(short_act);
+        out->replay_keycode = stock_replay_keycode(cfg, short_act);
     } else {
         out->replay_original = true;
     }

@@ -296,6 +296,107 @@ void zvp_zoom_build_slot_plan(zvp_zoom_func_t w_func,
     }
 }
 
+/* 为同一个 FuncID 对找已有虚拟槽（复用）或分配空闲槽；无可用槽返回 0 */
+static uint32_t find_or_alloc_fid_slot(zvp_zoom_slot_plan_t *plan,
+                                       uint8_t still_fid, uint8_t movie_fid)
+{
+    for (int i = 0; i < ZVP_ZOOM_VSLOT_COUNT; ++i) {
+        if ((plan->vslot_used & (uint8_t)(1u << i)) != 0u &&
+            plan->vslot_still_fid[i] == still_fid &&
+            plan->vslot_movie_fid[i] == movie_fid) {
+            return k_vslot_keycode[i];
+        }
+    }
+    for (int i = 0; i < ZVP_ZOOM_VSLOT_COUNT; ++i) {
+        if ((plan->vslot_used & (uint8_t)(1u << i)) == 0u) {
+            plan->vslot_used |= (uint8_t)(1u << i);
+            plan->vslot_still_fid[i] = still_fid;
+            plan->vslot_movie_fid[i] = movie_fid;
+            return k_vslot_keycode[i];
+        }
+    }
+    return 0u;
+}
+
+static bool stock_act_uses_func(uint16_t act, zvp_remap_stock_func_t f)
+{
+    return ZVP_RACT_KIND(act) == ZVP_RKIND_STOCK_FUNC &&
+           (uint8_t)ZVP_RACT_VAL(act) == (uint8_t)f;
+}
+
+void zvp_zoom_build_slot_plan_keymap(zvp_zoom_func_t w_func,
+                                     zvp_zoom_func_t t_func,
+                                     const zvp_key_remap_cfg_t *keymap,
+                                     zvp_zoom_slot_plan_t *out_plan)
+{
+    if (!out_plan) {
+        return;
+    }
+    zvp_zoom_build_slot_plan(w_func, t_func, out_plan);
+    memset(out_plan->remap_stock_kc, 0, sizeof(out_plan->remap_stock_kc));
+    if (!keymap) {
+        return;
+    }
+    for (int fi = 0; fi < (int)ZVP_RSF_COUNT; ++fi) {
+        zvp_remap_stock_func_t f = (zvp_remap_stock_func_t)fi;
+        bool used = false;
+        for (int k = 0; k < (int)ZVP_RK_COUNT && !used; ++k) {
+            used = stock_act_uses_func(keymap->keys[k].short_act, f) ||
+                   stock_act_uses_func(keymap->keys[k].long_act, f);
+        }
+        if (keymap->combo_enabled != 0u) {
+            for (int c = 0; c < (int)ZVP_COMBO_COUNT && !used; ++c) {
+                used = stock_act_uses_func(keymap->combo_acts[c], f);
+            }
+        }
+        if (!used) {
+            continue;
+        }
+        uint32_t kc = 0u;
+        if (zvp_ract_stock_needs_vslot(f)) {
+            uint8_t sf = 0u, mf = 0u;
+            if (zvp_ract_stock_vslot_fids(f, &sf, &mf)) {
+                kc = find_or_alloc_fid_slot(out_plan, sf, mf);
+            }
+        } else {
+            kc = zvp_ract_stock_keycode(zvp_ract_stock(f));
+        }
+        out_plan->remap_stock_kc[fi] = kc;
+    }
+}
+
+bool zvp_input_keymap_stock_assignable(const zvp_input_state_t *st,
+                                       zvp_remap_stock_func_t func)
+{
+    if (!st || (uint32_t)func >= (uint32_t)ZVP_RSF_COUNT) {
+        return false;
+    }
+    if (!zvp_ract_stock_needs_vslot(func)) {
+        return zvp_ract_stock_supported(func);
+    }
+    uint8_t sf = 0u, mf = 0u;
+    if (!zvp_ract_stock_vslot_fids(func, &sf, &mf)) {
+        return false;
+    }
+    zvp_zoom_slot_plan_t plan;
+    zvp_zoom_build_slot_plan_keymap(st->zoom_w_func, st->zoom_t_func,
+                                    &st->remap_cfg, &plan);
+    if (plan.remap_stock_kc[func] != 0u) {
+        return true;
+    }
+    /* 变焦拨杆已占用同 FuncID 槽位时可直接复用 */
+    zvp_zoom_slot_plan_t zplan;
+    zvp_zoom_build_slot_plan(st->zoom_w_func, st->zoom_t_func, &zplan);
+    for (int i = 0; i < ZVP_ZOOM_VSLOT_COUNT; ++i) {
+        if ((zplan.vslot_used & (uint8_t)(1u << i)) != 0u &&
+            zplan.vslot_still_fid[i] == sf && zplan.vslot_movie_fid[i] == mf) {
+            return true;
+        }
+    }
+    uint8_t full = (uint8_t)((1u << ZVP_ZOOM_VSLOT_COUNT) - 1u);
+    return (plan.vslot_used & full) != full;
+}
+
 zvp_zoom_func_t zvp_zoom_migrate_removed_func(zvp_zoom_func_t func)
 {
     if (func == ZVP_ZOOM_FUNC_EXP_MODE) {
@@ -1115,7 +1216,7 @@ static bool process_fn_combo_key(zvp_input_state_t *st, uint32_t keycode,
     }
 
     zvp_remap_result_t rr;
-    if (!zvp_key_remap_combo_evaluate(act, &rr)) {
+    if (!zvp_key_remap_combo_evaluate_cfg(&st->remap_cfg, act, &rr)) {
         return false;
     }
     st->combo_key_fired[combo] = true;
