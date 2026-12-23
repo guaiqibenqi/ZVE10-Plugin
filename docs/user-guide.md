@@ -95,7 +95,7 @@ uv run --with pillow --with numpy python tools/pack_pose_bundle.py pack <照片�
 
 ## 5. 自定义快门音导入
 
-1. 准备未压缩 **PCM 编码 `.wav` 文件**（支持 `8/16/24/32-bit`、单/双声道、`8000–192000 Hz`，单文件建议 **`<= 1 MB`、`<= 5 秒`**，`0.1–1.5 秒` 连拍体验最佳；示例文件见 [`assets/sounds/`](../assets/sounds/)）。
+1. 准备未压缩 **PCM 编码 `.wav` 文件**（支持 `8/16/24/32-bit`、单/双声道、`8000–192000 Hz`，输入 WAV 支持 **`<= 1 MB`、`<= 5 秒`**；实际硬件有效播放上限约 **`2.06 秒`（`51,168 B` F0）**，超出部分自动平滑截断并 15 ms 淡出防卡死，建议 `0.1–1.5 秒` 连拍体验最佳；示例文件见 [`assets/sounds/`](../assets/sounds/)）。
 2. 复制到 SD 卡以下任意目录（推荐第一个）：
    ```text
    /PRIVATE/M4ROOT/GENERAL/SOUNDS/

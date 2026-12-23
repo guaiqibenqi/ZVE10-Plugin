@@ -57,17 +57,91 @@ typedef int      (*fn_fsys_read_t)(int fh, void *buf, uint32_t size);
 typedef int      (*fn_fsys_seek_t)(int fh, int64_t offset, int whence, int64_t *out_pos);
 typedef int      (*fn_fsys_close_t)(int fh);
 
+/* libObj.so 导出 UpmWrapper 自动节电抑制接口 */
+typedef int (*fn_upm_gen_id_t)(uint32_t owner_id, uint32_t *out_id);
+typedef int (*fn_upm_rel_id_t)(uint32_t id);
+typedef int (*fn_upm_set_dis_apo_t)(uint32_t id);
+typedef int (*fn_upm_clr_dis_apo_t)(uint32_t id);
+
+static pthread_mutex_t s_ctl_lock  = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t s_wifi_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t s_upm_lock  = PTHREAD_MUTEX_INITIALIZER;
 
 static pid_t s_wpa_pid = -1;
 static pid_t s_dhcpd_pid = -1;
 static bool  s_started_by_us = false;
+static bool  s_hw_owned_by_us = false;
 static bool  s_pump_started = false;
+
+static uint32_t      s_upm_apo_id = 0u;
+static bool          s_upm_apo_disabled = false;
+static volatile bool s_upm_need_release_on_resume = false;
 
 static pthread_t s_worker_tid;
 static bool s_worker_active = false;
 static volatile bool s_worker_running = false;
 static volatile bool s_worker_cancel = false;
+
+static void share_upm_acquire_no_sleep(void)
+{
+    pthread_mutex_lock(&s_upm_lock);
+    __atomic_store_n(&s_upm_need_release_on_resume, false, __ATOMIC_RELEASE);
+    if (s_upm_apo_disabled) {
+        pthread_mutex_unlock(&s_upm_lock);
+        return;
+    }
+    fn_upm_gen_id_t fn_gen = (fn_upm_gen_id_t)dlsym(RTLD_DEFAULT, "_ZN10UpmWrapper10GenerateIdEjPj");
+    fn_upm_set_dis_apo_t fn_set = (fn_upm_set_dis_apo_t)dlsym(RTLD_DEFAULT, "_ZN10UpmWrapper22SetDisableAutoPowerOffEj");
+    if (!fn_gen || !fn_set) {
+        zvp_logf("[share] UPM symbols missing gen=%p set=%p", (void *)fn_gen, (void *)fn_set);
+        pthread_mutex_unlock(&s_upm_lock);
+        return;
+    }
+    if (s_upm_apo_id == 0u) {
+        uint32_t id = 0u;
+        int grc = fn_gen(0x13eu, &id);
+        zvp_logf("[share] UpmWrapper::GenerateId(0x13e) rc=%d id=0x%x", grc, (unsigned)id);
+        if (grc != 0 || id == 0u) {
+            pthread_mutex_unlock(&s_upm_lock);
+            return;
+        }
+        s_upm_apo_id = id;
+    }
+    int src = fn_set(s_upm_apo_id);
+    if (src == 0) {
+        s_upm_apo_disabled = true;
+    }
+    zvp_logf("[share] UpmWrapper::SetDisableAutoPowerOff(0x%x) rc=%d", (unsigned)s_upm_apo_id, src);
+    pthread_mutex_unlock(&s_upm_lock);
+}
+
+static void share_upm_release_no_sleep(bool defer_if_quiescing)
+{
+    pthread_mutex_lock(&s_upm_lock);
+    if (s_upm_apo_id == 0u) {
+        s_upm_apo_disabled = false;
+        __atomic_store_n(&s_upm_need_release_on_resume, false, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&s_upm_lock);
+        return;
+    }
+    if (defer_if_quiescing) {
+        /* 休眠钩子线程严禁向 UPM 邮箱发同步 IPC 以防死锁，改为唤醒后首帧释放 */
+        __atomic_store_n(&s_upm_need_release_on_resume, true, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&s_upm_lock);
+        return;
+    }
+    uint32_t id = s_upm_apo_id;
+    bool was_dis = s_upm_apo_disabled;
+    s_upm_apo_disabled = false;
+    s_upm_apo_id = 0u;
+    __atomic_store_n(&s_upm_need_release_on_resume, false, __ATOMIC_RELEASE);
+    fn_upm_clr_dis_apo_t fn_clr = (fn_upm_clr_dis_apo_t)dlsym(RTLD_DEFAULT, "_ZN10UpmWrapper24ClearDisableAutoPowerOffEj");
+    fn_upm_rel_id_t fn_rel = (fn_upm_rel_id_t)dlsym(RTLD_DEFAULT, "_ZN10UpmWrapper9ReleaseIdEj");
+    int crc = (was_dis && fn_clr) ? fn_clr(id) : 0;
+    int rrc = fn_rel ? fn_rel(id) : 0;
+    zvp_logf("[share] UpmWrapper release id=0x%x clr_rc=%d rel_rc=%d", (unsigned)id, crc, rrc);
+    pthread_mutex_unlock(&s_upm_lock);
+}
 
 static fn_fsys_mounts_t     s_fs_mounts = NULL;
 static fn_fsys_find_first_t s_fs_first  = NULL;
@@ -271,6 +345,15 @@ static int run_cmd_wait(const char *const argv[], const char *log_path, int time
     int elapsed = 0;
     int status = 0;
     while (elapsed < timeout_ms) {
+        if (__atomic_load_n(&s_worker_cancel, __ATOMIC_ACQUIRE)) {
+            (void)kill(pid, SIGTERM);
+            usleep(100000);
+            if (is_pid_alive(pid)) {
+                (void)kill(pid, SIGKILL);
+                (void)waitpid(pid, &status, WNOHANG);
+            }
+            return -ECANCELED;
+        }
         pid_t w = waitpid(pid, &status, WNOHANG);
         if (w == pid) {
             if (WIFEXITED(status)) return WEXITSTATUS(status);
@@ -672,6 +755,24 @@ static int load_custom_kmods(fn_get_bcmdhd_args_t fn_args, bool ap_mode)
     return (l2 == 0 && l3 == 0 && l4 == 0 && l5 == 0 && l6 == 0) ? 0 : -EIO;
 }
 
+static uint32_t wlan_loaded_kmod_mask(void)
+{
+    static const char *const k_mods[5] = {
+        "/sys/module/bcmdhd",
+        "/sys/module/mmcioWrapper",
+        "/sys/module/mmc_core",
+        "/sys/module/cfg80211",
+        "/sys/module/compat",
+    };
+    uint32_t mask = 0u;
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        if (access(k_mods[i], F_OK) == 0) {
+            mask |= (1u << i);
+        }
+    }
+    return mask;
+}
+
 static int hw_power_and_load_wifi(bool ap_mode)
 {
     if (has_net_if("wlan0")) {
@@ -691,6 +792,8 @@ static int hw_power_and_load_wifi(bool ap_mode)
 
     zvp_logf("[share] sym init=%p start=%p port_bcm=%p ld_bcm=%p args=%p",
              (void *)fn_init, (void *)fn_start, (void *)fn_port, (void *)fn_ld, (void *)fn_args);
+
+    s_hw_owned_by_us = true;
 
     /* 优先直接走端口上电 + 自定义 regdom 加载 (AP 附带 op_mode=2)，使 2.4G/5G 扫描与热点均能启用 CN/US 5GHz 信道 */
     if (fn_port) {
@@ -772,34 +875,63 @@ static int hw_power_and_load_wifi(bool ap_mode)
     return 0;
 }
 
-static int hw_power_down_wifi(void)
+static int rmmod_with_retry(const char *mod_name, const char *sys_path, int max_tries)
 {
-    if (!has_net_if("wlan0") && access("/sys/module/bcmdhd", F_OK) != 0) {
+    if (access(sys_path, F_OK) != 0) {
         return 0;
     }
+    int last_rc = 0;
+    for (int i = 0; i < max_tries; ++i) {
+        last_rc = rmmod_by_name(mod_name);
+        if (last_rc == 0 || last_rc == -ENOENT || access(sys_path, F_OK) != 0) {
+            return 0;
+        }
+        usleep(50000);
+    }
+    return last_rc;
+}
+
+static int hw_power_down_wifi(bool force_port_stop)
+{
+    uint32_t pre_mask = wlan_loaded_kmod_mask();
+    if (!force_port_stop && !has_net_if("wlan0") && pre_mask == 0u) {
+        s_hw_owned_by_us = false;
+        return 0;
+    }
+    if (has_net_if("wlan0")) {
+        (void)set_if_down("wlan0");
+    }
+
     fn_stop_wlan_t fn_stop = (fn_stop_wlan_t)dlsym(RTLD_DEFAULT, "_Z8stopWlanb");
-    fn_unload_drv_bcm_t fn_unld = (fn_unload_drv_bcm_t)dlsym(RTLD_DEFAULT, "_Z29unloadWlanHostDrivers_bcm4339v");
     fn_port_stop_bcm_t fn_pstop = (fn_port_stop_bcm_t)dlsym(RTLD_DEFAULT, "_Z25setPortToStopWlan_bcm4339v");
 
-    int rc = -1;
+    int stop_rc = 0;
     if (fn_stop) {
-        rc = fn_stop(false);
-        zvp_logf("[share] stopWlan(false) rc=%d", rc);
+        stop_rc = fn_stop(false);
     }
-    if (access("/sys/module/bcmdhd", F_OK) == 0 && fn_unld && fn_pstop) {
-        int urc = fn_unld();
-        int prc = fn_pstop();
-        zvp_logf("[share] unload_bcm=%d port_stop_bcm=%d", urc, prc);
-        if (urc == 0 && prc == 0) rc = 0;
+
+    /* 按严格逆序带 EBUSY 重试卸载全部 5 个内核模块（不触碰未加载的 wlanIrq.ko） */
+    static const struct { const char *name; const char *sys; } k_unload[5] = {
+        { "bcmdhd",       "/sys/module/bcmdhd"       },
+        { "mmcioWrapper", "/sys/module/mmcioWrapper" },
+        { "mmc_core",     "/sys/module/mmc_core"     },
+        { "cfg80211",     "/sys/module/cfg80211"     },
+        { "compat",       "/sys/module/compat"       },
+    };
+    int rcs[5] = { 0, 0, 0, 0, 0 };
+    for (int i = 0; i < 5; ++i) {
+        rcs[i] = rmmod_with_retry(k_unload[i].name, k_unload[i].sys, 10);
     }
-    if (access("/sys/module/bcmdhd", F_OK) == 0) {
-        (void)rmmod_by_name("bcmdhd");
-        (void)rmmod_by_name("mmcioWrapper");
-        (void)rmmod_by_name("mmc_core");
-        (void)rmmod_by_name("cfg80211");
-        (void)rmmod_by_name("compat");
+
+    /* 无论 bcmdhd 之前是否已卸载，只要本模块曾上电即强制关闭 BCM4339 供电/SDIO 端口 */
+    int prc = fn_pstop ? fn_pstop() : -ENOSYS;
+    uint32_t rem_mask = wlan_loaded_kmod_mask();
+    zvp_logf("[share] hw_down: pre=0x%x stopWlan=%d rmmod=(%d,%d,%d,%d,%d) port_stop=%d rem=0x%x",
+             (unsigned)pre_mask, stop_rc, rcs[0], rcs[1], rcs[2], rcs[3], rcs[4], prc, (unsigned)rem_mask);
+    if (rem_mask == 0u) {
+        s_hw_owned_by_us = false;
     }
-    return (access("/sys/module/bcmdhd", F_OK) != 0) ? 0 : (rc == 0 ? 0 : -1);
+    return (rem_mask == 0u) ? 0 : -1;
 }
 
 static int share_plat_wifi_down_ex(bool allow_fork)
@@ -814,16 +946,15 @@ static int share_plat_wifi_down_ex(bool allow_fork)
         log_file_tail("dhcpd_leases", ZVP_SHARE_DHCPD_LEASES);
     }
 
-    if (has_net_if("wlan0")) {
-        int down_rc = set_if_down("wlan0");
-        if (down_rc != 0) {
-            zvp_logf("[share] ioctl wlan0 down rc=%d", down_rc);
-        }
-    }
-
     int hw_rc = 0;
-    if (s_started_by_us || access("/sys/module/bcmdhd", F_OK) == 0) {
-        hw_rc = hw_power_down_wifi();
+    if (s_hw_owned_by_us || s_started_by_us) {
+        if (has_net_if("wlan0")) {
+            int down_rc = set_if_down("wlan0");
+            if (down_rc != 0) {
+                zvp_logf("[share] ioctl wlan0 down rc=%d", down_rc);
+            }
+        }
+        hw_rc = hw_power_down_wifi(true);
     }
     s_started_by_us = false;
 
@@ -832,6 +963,8 @@ static int share_plat_wifi_down_ex(bool allow_fork)
     (void)unlink(ZVP_SHARE_DHCPD_LEASES);
     (void)unlink(ZVP_SHARE_DHCPD_PID);
     pthread_mutex_unlock(&s_wifi_lock);
+
+    share_upm_release_no_sleep(!allow_fork);
     return hw_rc;
 }
 
@@ -1380,6 +1513,7 @@ static int share_plat_scan_wifi(zvp_share_ap_item_t *out_items, uint32_t max_ite
 {
     if (!out_items || max_items == 0u || !out_count) return -EINVAL;
     *out_count = 0u;
+    if (zvp_runtime_is_power_quiescing()) return -ECANCELED;
 
     pthread_mutex_lock(&s_wifi_lock);
     bool temp_started = false;
@@ -1417,12 +1551,15 @@ static int share_plat_scan_wifi(zvp_share_ap_item_t *out_items, uint32_t max_ite
             wpa, "-Dnl80211", "-iwlan0", "-c", ZVP_SHARE_RUN_DIR "/scan.conf", NULL
         };
         if (spawn_bg_process(argv_wpa, ZVP_SHARE_WPA_LOG, &s_wpa_pid) != 0) {
-            (void)hw_power_down_wifi();
+            (void)hw_power_down_wifi(true);
             pthread_mutex_unlock(&s_wifi_lock);
             return -EIO;
         }
         temp_started = true;
         for (int i = 0; i < 35; ++i) {
+            if (__atomic_load_n(&s_worker_cancel, __ATOMIC_ACQUIRE) || zvp_runtime_is_power_quiescing()) {
+                break;
+            }
             if (!is_pid_alive(s_wpa_pid)) {
                 zvp_logf("[share] wpa_scan exited early");
                 log_file_tail("wpa_scan_early", ZVP_SHARE_WPA_LOG);
@@ -1434,7 +1571,7 @@ static int share_plat_scan_wifi(zvp_share_ap_item_t *out_items, uint32_t max_ite
     }
 
     int rc = -EIO;
-    if (ctrl_sock[0]) {
+    if (ctrl_sock[0] && !__atomic_load_n(&s_worker_cancel, __ATOMIC_ACQUIRE) && !zvp_runtime_is_power_quiescing()) {
         /* 使用堆缓冲避免占用工作线程 192KiB 栈，防止 5G+2.4G 结果超过 4KiB 被截断 */
         const size_t reply_cap = 16384u;
         char *reply = (char *)malloc(reply_cap);
@@ -1443,6 +1580,10 @@ static int share_plat_scan_wifi(zvp_share_ap_item_t *out_items, uint32_t max_ite
         } else {
             bool scan_sent = false;
             for (int stry = 0; stry < 4; ++stry) {
+                if (__atomic_load_n(&s_worker_cancel, __ATOMIC_ACQUIRE) || zvp_runtime_is_power_quiescing()) {
+                    rc = -ECANCELED;
+                    break;
+                }
                 reply[0] = '\0';
                 int qrc = wpa_ctrl_query(ctrl_sock, "SCAN", reply, reply_cap);
                 zvp_logf("[share] SCAN attempt=%d rc=%d reply='%s'", stry, qrc, reply);
@@ -1459,7 +1600,18 @@ static int share_plat_scan_wifi(zvp_share_ap_item_t *out_items, uint32_t max_ite
                 bool seen_5g = false;
                 /* 全频段 (2.4G + 5G 含 36..64 与 149..165) 最长等待约 6.0s；未见 5G 前不提前退出 */
                 for (int p = 0; p < 10; ++p) {
-                    usleep(600000);
+                    bool cancelled = false;
+                    for (int sl = 0; sl < 6; ++sl) {
+                        if (__atomic_load_n(&s_worker_cancel, __ATOMIC_ACQUIRE) || zvp_runtime_is_power_quiescing()) {
+                            cancelled = true;
+                            break;
+                        }
+                        usleep(100000);
+                    }
+                    if (cancelled) {
+                        rc = -ECANCELED;
+                        break;
+                    }
                     reply[0] = '\0';
                     if (wpa_ctrl_query(ctrl_sock, "SCAN_RESULTS", reply, reply_cap) == 0 && reply[0]) {
                         size_t rlen = strlen(reply);
@@ -1474,23 +1626,25 @@ static int share_plat_scan_wifi(zvp_share_ap_item_t *out_items, uint32_t max_ite
                         if (seen_5g && p >= 5) break;
                     }
                 }
-                log_scan_freqs_summary(reply);
-                log_wl_scanresults_band_count();
-                uint32_t c24 = 0u, c5 = 0u;
-                for (uint32_t i = 0u; i < best_cnt; ++i) {
-                    if (out_items[i].freq >= 5000u) c5++;
-                    else c24++;
+                if (rc != -ECANCELED) {
+                    log_scan_freqs_summary(reply);
+                    log_wl_scanresults_band_count();
+                    uint32_t c24 = 0u, c5 = 0u;
+                    for (uint32_t i = 0u; i < best_cnt; ++i) {
+                        if (out_items[i].freq >= 5000u) c5++;
+                        else c24++;
+                    }
+                    *out_count = best_cnt;
+                    zvp_logf("[share] Wi-Fi scan done rc=%d total=%u (2.4g=%u 5g=%u) raw=%uB via %s",
+                             rc, (unsigned)best_cnt, (unsigned)c24, (unsigned)c5,
+                             (unsigned)last_len, ctrl_sock);
                 }
-                *out_count = best_cnt;
-                zvp_logf("[share] Wi-Fi scan done rc=%d total=%u (2.4g=%u 5g=%u) raw=%uB via %s",
-                         rc, (unsigned)best_cnt, (unsigned)c24, (unsigned)c5,
-                         (unsigned)last_len, ctrl_sock);
-            } else {
+            } else if (rc != -ECANCELED) {
                 log_file_tail("wpa_scan_fail", ZVP_SHARE_WPA_LOG);
             }
             free(reply);
         }
-    } else {
+    } else if (!__atomic_load_n(&s_worker_cancel, __ATOMIC_ACQUIRE) && !zvp_runtime_is_power_quiescing()) {
         zvp_logf("[share] Wi-Fi scan failed: no live wpa ctrl socket");
         log_file_tail("wpa_scan_nosock", ZVP_SHARE_WPA_LOG);
     }
@@ -1499,12 +1653,10 @@ static int share_plat_scan_wifi(zvp_share_ap_item_t *out_items, uint32_t max_ite
         kill_managed_pid(&s_wpa_pid, "wpa_scan");
         (void)unlink(ZVP_SHARE_WPA_RUN_DIR "/wlan0");
         if (!s_started_by_us) {
-            const char *ifcfg = bin_ifconfig();
-            if (ifcfg && has_net_if("wlan0")) {
-                const char *const argv_down[] = { ifcfg, "wlan0", "down", NULL };
-                (void)run_cmd_wait(argv_down, "/dev/null", 1500);
+            if (has_net_if("wlan0")) {
+                (void)set_if_down("wlan0");
             }
-            (void)hw_power_down_wifi();
+            (void)hw_power_down_wifi(true);
         }
     }
     pthread_mutex_unlock(&s_wifi_lock);
@@ -1527,9 +1679,12 @@ static int share_plat_wifi_up(const zvp_share_config_t *cfg,
             snprintf(out_ssid, ssid_cap, "%s", cfg->sta_ssid[0] ? cfg->sta_ssid : ex_if);
             zvp_logf("[share] reusing existing Wi-Fi %s (%s)", ex_if, ex_ip);
             pthread_mutex_unlock(&s_wifi_lock);
+            share_upm_acquire_no_sleep();
             return 0;
         }
     }
+
+    share_upm_acquire_no_sleep();
 
     (void)ensure_dir_p(ZVP_SHARE_RUN_DIR, 0755);
     (void)ensure_dir_p(ZVP_SHARE_WPA_RUN_DIR, 0755);
@@ -1541,7 +1696,9 @@ static int share_plat_wifi_up(const zvp_share_config_t *cfg,
     int rc = hw_power_and_load_wifi(cfg->wifi_mode != ZVP_SHARE_WIFI_STA);
     if (rc != 0) {
         snprintf(out_err, err_cap, "BCM4339 power/driver init failed (%d)", rc);
+        (void)hw_power_down_wifi(true);
         pthread_mutex_unlock(&s_wifi_lock);
+        share_upm_release_no_sleep(false);
         return rc;
     }
     s_started_by_us = true;
@@ -1619,17 +1776,22 @@ static int share_plat_async_request(zvp_share_ctx_t *ctx, bool enable)
     fn_pthread_join_t fn_join = (fn_pthread_join_t)dlsym(RTLD_DEFAULT, "pthread_join");
     if (!fn_create || !fn_join) return -ENOSYS;
 
+    pthread_mutex_lock(&s_ctl_lock);
     if (s_worker_running) {
+        pthread_mutex_unlock(&s_ctl_lock);
         return -EBUSY;
     }
     if (s_worker_active) {
         (void)fn_join(s_worker_tid, NULL);
         s_worker_active = false;
     }
-    s_worker_cancel = false;
+    __atomic_store_n(&s_worker_cancel, false, __ATOMIC_RELEASE);
 
     share_async_arg_t *arg = (share_async_arg_t *)malloc(sizeof(*arg));
-    if (!arg) return -ENOMEM;
+    if (!arg) {
+        pthread_mutex_unlock(&s_ctl_lock);
+        return -ENOMEM;
+    }
     arg->ctx = ctx;
     arg->enable = enable;
 
@@ -1645,16 +1807,19 @@ static int share_plat_async_request(zvp_share_ctx_t *ctx, bool enable)
     if (rc != 0) {
         s_worker_running = false;
         free(arg);
+        pthread_mutex_unlock(&s_ctl_lock);
         return -rc;
     }
     s_worker_active = true;
+    pthread_mutex_unlock(&s_ctl_lock);
     return 0;
 }
 
 static void share_plat_shutdown_internal(bool allow_fork)
 {
     fn_pthread_join_t fn_join = (fn_pthread_join_t)dlsym(RTLD_DEFAULT, "pthread_join");
-    s_worker_cancel = true;
+    __atomic_store_n(&s_worker_cancel, true, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&s_ctl_lock);
     if (s_worker_active && fn_join) {
         (void)fn_join(s_worker_tid, NULL);
         s_worker_active = false;
@@ -1663,13 +1828,14 @@ static void share_plat_shutdown_internal(bool allow_fork)
     zvp_share_localsend_stop();
     zvp_share_http_stop();
     (void)share_plat_wifi_down_ex(allow_fork);
+    __atomic_store_n(&s_worker_cancel, false, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&s_ctl_lock);
 }
 
 bool zvp_share_plat_is_wifi_active(void)
 {
-    return s_started_by_us || s_worker_running || s_worker_active ||
-           s_wpa_pid > 1 || s_dhcpd_pid > 1 || s_pump_started ||
-           access("/sys/module/bcmdhd", F_OK) == 0;
+    return s_hw_owned_by_us || s_started_by_us || s_worker_running ||
+           s_wpa_pid > 1 || s_dhcpd_pid > 1 || s_pump_started;
 }
 
 void zvp_share_plat_quiesce(void)
@@ -1680,6 +1846,14 @@ void zvp_share_plat_quiesce(void)
 void zvp_share_plat_shutdown(void)
 {
     share_plat_shutdown_internal(true);
+}
+
+void zvp_share_plat_on_resume(void)
+{
+    if (!__atomic_load_n(&s_upm_need_release_on_resume, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    share_upm_release_no_sleep(false);
 }
 
 static int fsys_find_first_any(const char *dir_path, uint8_t *find_info, char *used_pat, size_t pat_cap)
@@ -1699,12 +1873,25 @@ static int fsys_find_first_any(const char *dir_path, uint8_t *find_info, char *u
     return -1;
 }
 
+static void decode_fsys_time_fields(const uint8_t *base_4u16, zvp_share_media_item_t *out)
+{
+    if (!base_4u16 || !out) return;
+    uint16_t c_date = 0u, c_time = 0u, m_date = 0u, m_time = 0u;
+    memcpy(&c_date, base_4u16 + 0u, 2u);
+    memcpy(&c_time, base_4u16 + 2u, 2u);
+    memcpy(&m_date, base_4u16 + 4u, 2u);
+    memcpy(&m_time, base_4u16 + 6u, 2u);
+    if (!zvp_share_decode_fat_datetime(m_date, m_time, out)) {
+        (void)zvp_share_decode_fat_datetime(c_date, c_time, out);
+    }
+}
+
 static void scan_media_folder(const char *dir_path, const char *folder_label,
-                              zvp_share_media_item_t *out_items, uint32_t max_items,
-                              uint32_t *io_count, uint8_t *fi_file,
+                              zvp_share_media_vec_t *io_vec, uint32_t max_items,
+                              uint8_t *fi_file,
                               int *io_debug_logged, uint32_t *io_skip_empty, bool verbose_log)
 {
-    if (!dir_path || !folder_label || !out_items || !io_count || !fi_file || *io_count >= max_items) {
+    if (!dir_path || !folder_label || !io_vec || !fi_file || io_vec->count >= max_items) {
         return;
     }
     char used_pat[96] = { 0 };
@@ -1728,43 +1915,49 @@ static void scan_media_folder(const char *dir_path, const char *folder_label,
             continue;
         }
 
-        zvp_share_media_item_t *it = &out_items[*io_count];
-        memset(it, 0, sizeof(*it));
-        snprintf(it->folder, sizeof(it->folder), "%s", folder_label);
-        snprintf(it->name, sizeof(it->name), "%s", fname);
-        snprintf(it->path, sizeof(it->path), "%s/%s", dir_path, fname);
-        it->kind = (uint8_t)kind;
+        zvp_share_media_item_t it;
+        memset(&it, 0, sizeof(it));
+        snprintf(it.folder, sizeof(it.folder), "%s", folder_label);
+        snprintf(it.name, sizeof(it.name), "%s", fname);
+        snprintf(it.path, sizeof(it.path), "%s/%s", dir_path, fname);
+        it.kind = (uint8_t)kind;
 
-        if (s_fs_stat) {
-            uint8_t st32[32] = { 0 };
-            if (s_fs_stat(it->path, st32) != 0) {
-                if (io_skip_empty) (*io_skip_empty)++;
-                continue;
-            }
-            memcpy(&it->size_bytes, st32, 8u);
+        /* 直接从 PrFILE2 find_info (+8=u64 size, +16..23=cdate/ctime/mdate/mtime) 提取，
+         * 避免对 1000+ 文件逐个跨核调用 Fsys_Stat */
+        memcpy(&it.size_bytes, fi_file + 8u, 8u);
+        if (it.size_bytes == 0u) {
             /* 过滤 Sony 删空视频/未落盘后残留的 0B 幽灵目录项 (如 C0067.MP4 0B) */
-            if (it->size_bytes == 0u) {
-                if (io_skip_empty) (*io_skip_empty)++;
-                continue;
-            }
-            if (verbose_log && io_debug_logged && *io_debug_logged < 2) {
-                zvp_logf("[share] sample %s size=%llu",
-                         it->path, (unsigned long long)it->size_bytes);
-                (*io_debug_logged)++;
-            }
+            if (io_skip_empty) (*io_skip_empty)++;
+            continue;
         }
-        (*io_count)++;
+        decode_fsys_time_fields(fi_file + 16u, &it);
+
+        if (verbose_log && io_debug_logged && *io_debug_logged < 3) {
+            uint16_t cd = 0u, ct = 0u, md = 0u, mt = 0u;
+            memcpy(&cd, fi_file + 16u, 2u);
+            memcpy(&ct, fi_file + 18u, 2u);
+            memcpy(&md, fi_file + 20u, 2u);
+            memcpy(&mt, fi_file + 22u, 2u);
+            zvp_logf("[share] sample %s size=%llu dt=%04u-%02u-%02u %02u:%02u:%02u (raw cd=%04x ct=%04x md=%04x mt=%04x)",
+                     it.path, (unsigned long long)it.size_bytes,
+                     (unsigned)it.year, (unsigned)it.month, (unsigned)it.day,
+                     (unsigned)it.hour, (unsigned)it.min, (unsigned)it.sec,
+                     (unsigned)cd, (unsigned)ct, (unsigned)md, (unsigned)mt);
+            (*io_debug_logged)++;
+        }
+
+        if (zvp_share_media_vec_push(io_vec, &it, max_items) != 0) {
+            break;
+        }
         added++;
-    } while (*io_count < max_items && s_fs_next(fi_file) == 0);
+    } while (io_vec->count < max_items && s_fs_next(fi_file) == 0);
     if (verbose_log) zvp_logf("[share] scan %s -> +%u items", used_pat, (unsigned)added);
 }
 
-static int share_plat_scan_dcim(zvp_share_media_item_t *out_items,
-                                uint32_t max_items,
-                                uint32_t *out_count)
+static int share_plat_scan_dcim(zvp_share_media_vec_t *io_vec, uint32_t max_items)
 {
-    if (!out_items || max_items == 0u || !out_count) return -EINVAL;
-    *out_count = 0u;
+    if (!io_vec || max_items == 0u) return -EINVAL;
+    io_vec->count = 0u;
 
     zvp_hal_fsys_io_lock();
     resolve_fsys();
@@ -1788,21 +1981,27 @@ static int share_plat_scan_dcim(zvp_share_media_item_t *out_items,
     bool verbose_log = (s_last_scan_total == 0xFFFFFFFFu) || (now_ms - s_last_scan_log_ms >= 30000u);
 
     uint32_t drives = s_fs_mounts();
-    uint32_t count = 0u;
     uint32_t skipped_empty = 0u;
     int debug_logged = 0;
-    if (verbose_log) zvp_logf("[share] scan_media drives=0x%x", (unsigned)drives);
+    if (verbose_log) zvp_logf("[share] scan_media drives=0x%x max=%u", (unsigned)drives, (unsigned)max_items);
 
     /* 优先扫描 A:..Z: 中非 B: 的扩展卡驱动器，若空则兜底检查 B: */
-    for (int pass = 0; pass < 2 && count < max_items; ++pass) {
-        for (uint32_t d = 0u; d < 26u && count < max_items; ++d) {
+    for (int pass = 0; pass < 2 && io_vec->count < max_items; ++pass) {
+        for (uint32_t d = 0u; d < 26u && io_vec->count < max_items; ++d) {
             if ((drives & (1u << d)) == 0u) continue;
             if ((pass == 0 && d == 1u) || (pass == 1 && d != 1u)) continue;
 
-            /* 1) 先收集 DCIM 下全部子目录名，避免嵌套调用 Fsys_FindFirst 覆盖游标 */
+            /* 1) 先扫描 XAVC S 视频目录 PRIVATE/M4ROOT/CLIP (*.MP4)，确保大卡海量照片永不挤占视频名额 */
+            char clip_root[40];
+            snprintf(clip_root, sizeof(clip_root), "%c:/PRIVATE/M4ROOT/CLIP", (char)('A' + d));
+            scan_media_folder(clip_root, "CLIP", io_vec, max_items,
+                              fi_file, &debug_logged, &skipped_empty, verbose_log);
+
+            /* 2) 再收集 DCIM 下全部子目录名，避免嵌套调用 Fsys_FindFirst 覆盖游标 */
+            if (io_vec->count >= max_items) continue;
             char dcim_root[24];
             snprintf(dcim_root, sizeof(dcim_root), "%c:/DCIM", (char)('A' + d));
-            char sub_dirs[32][32];
+            char sub_dirs[64][32];
             uint32_t sub_cnt = 0u;
             char used_pat[96] = { 0 };
             if (fsys_find_first_any(dcim_root, fi_dir, used_pat, sizeof(used_pat)) == 0) {
@@ -1816,7 +2015,7 @@ static int share_plat_scan_dcim(zvp_share_media_item_t *out_items,
                     if ((sub_attr & 0x10u) == 0u) {
                         continue;
                     }
-                    if (sub_cnt < 32u) {
+                    if (sub_cnt < 64u) {
                         snprintf(sub_dirs[sub_cnt], sizeof(sub_dirs[sub_cnt]), "%s", sub_name);
                         sub_cnt++;
                     }
@@ -1827,34 +2026,25 @@ static int share_plat_scan_dcim(zvp_share_media_item_t *out_items,
             }
 
             /* 逐个扫描 DCIM 子目录中的 JPG/ARW */
-            for (uint32_t s = 0u; s < sub_cnt && count < max_items; ++s) {
+            for (uint32_t s = 0u; s < sub_cnt && io_vec->count < max_items; ++s) {
                 char folder_path[64];
                 snprintf(folder_path, sizeof(folder_path), "%s/%s", dcim_root, sub_dirs[s]);
-                scan_media_folder(folder_path, sub_dirs[s], out_items, max_items,
-                                  &count, fi_file, &debug_logged, &skipped_empty, verbose_log);
-            }
-
-            /* 2) 同步扫描 XAVC S 视频目录 PRIVATE/M4ROOT/CLIP (*.MP4) */
-            if (count < max_items) {
-                char clip_root[40];
-                snprintf(clip_root, sizeof(clip_root), "%c:/PRIVATE/M4ROOT/CLIP", (char)('A' + d));
-                scan_media_folder(clip_root, "CLIP", out_items, max_items,
-                                  &count, fi_file, &debug_logged, &skipped_empty, verbose_log);
+                scan_media_folder(folder_path, sub_dirs[s], io_vec, max_items,
+                                  fi_file, &debug_logged, &skipped_empty, verbose_log);
             }
         }
     }
 
-    if (verbose_log || count != s_last_scan_total) {
-        zvp_logf("[share] scan_media done total=%u skipped_empty=%u",
-                 (unsigned)count, (unsigned)skipped_empty);
+    if (verbose_log || io_vec->count != s_last_scan_total) {
+        zvp_logf("[share] scan_media done total=%u cap=%u skipped_empty=%u",
+                 (unsigned)io_vec->count, (unsigned)io_vec->capacity, (unsigned)skipped_empty);
         s_last_scan_log_ms = now_ms;
-        s_last_scan_total = count;
+        s_last_scan_total = io_vec->count;
     }
 
     free(fi_dir);
     free(fi_file);
     zvp_hal_fsys_io_unlock();
-    *out_count = count;
     return 0;
 }
 
@@ -1950,11 +2140,8 @@ static int share_plat_list_dir(const char *dir_path,
             snprintf(it->path, sizeof(it->path), "%s/%s", clean_dir, fname);
             it->is_dir = is_dir ? 1u : 0u;
             it->kind = is_dir ? (uint8_t)ZVP_MEDIA_OTHER : (uint8_t)zvp_share_classify_media(fname);
-            if (!is_dir && s_fs_stat) {
-                uint8_t st32[32] = { 0 };
-                if (s_fs_stat(it->path, st32) == 0) {
-                    memcpy(&it->size_bytes, st32, 8u);
-                }
+            if (!is_dir) {
+                memcpy(&it->size_bytes, fi + 8u, 8u);
             }
             count++;
         } while (count < max_items && s_fs_next(fi) == 0);
@@ -2013,7 +2200,6 @@ static int share_plat_close_ro(int fh)
 
 static int share_plat_stat_path(const char *path, uint64_t *out_size, zvp_share_media_item_t *opt_time)
 {
-    (void)opt_time;
     if (!path || !out_size) return -EINVAL;
     zvp_hal_fsys_io_lock();
     resolve_fsys();
@@ -2026,6 +2212,9 @@ static int share_plat_stat_path(const char *path, uint64_t *out_size, zvp_share_
     zvp_hal_fsys_io_unlock();
     if (rc == 0) {
         memcpy(out_size, st32, 8u);
+        if (opt_time) {
+            decode_fsys_time_fields(st32 + 8u, opt_time);
+        }
     }
     return rc;
 }

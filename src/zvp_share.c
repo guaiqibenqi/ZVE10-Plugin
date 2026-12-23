@@ -118,13 +118,103 @@ zvp_share_media_kind_t zvp_share_classify_media(const char *filename)
     return ZVP_MEDIA_OTHER;
 }
 
+bool zvp_share_decode_fat_datetime(uint16_t fat_date, uint16_t fat_time,
+                                   zvp_share_media_item_t *out)
+{
+    if (!out || fat_date == 0u || fat_date == 0xFFFFu) return false;
+    uint16_t y = (uint16_t)(((fat_date >> 9) & 0x7Fu) + 1980u);
+    uint8_t  m = (uint8_t)((fat_date >> 5) & 0x0Fu);
+    uint8_t  d = (uint8_t)(fat_date & 0x1Fu);
+    if (y < 1980u || y > 2107u || m < 1u || m > 12u || d < 1u || d > 31u) {
+        return false;
+    }
+    uint8_t hh = 0u, mm = 0u, ss = 0u;
+    if (fat_time != 0xFFFFu) {
+        hh = (uint8_t)((fat_time >> 11) & 0x1Fu);
+        mm = (uint8_t)((fat_time >> 5) & 0x3Fu);
+        ss = (uint8_t)((fat_time & 0x1Fu) * 2u);
+        if (hh > 23u) hh = 0u;
+        if (mm > 59u) mm = 0u;
+        if (ss > 59u) ss = 58u;
+    }
+    out->year  = y;
+    out->month = m;
+    out->day   = d;
+    out->hour  = hh;
+    out->min   = mm;
+    out->sec   = ss;
+    return true;
+}
+
+int zvp_share_media_vec_push(zvp_share_media_vec_t *vec,
+                             const zvp_share_media_item_t *item,
+                             uint32_t max_items)
+{
+    if (!vec || !item || max_items == 0u) return -1;
+    if (vec->count >= max_items) return -2;
+    if (vec->count >= vec->capacity) {
+        uint32_t new_cap = (vec->capacity == 0u) ? 256u : (vec->capacity * 2u);
+        if (new_cap < vec->capacity || new_cap > max_items) {
+            new_cap = max_items;
+        }
+        zvp_share_media_item_t *grown =
+            (zvp_share_media_item_t *)realloc(vec->items, (size_t)new_cap * sizeof(*grown));
+        if (!grown) {
+            return -3;
+        }
+        vec->items = grown;
+        vec->capacity = new_cap;
+    }
+    vec->items[vec->count++] = *item;
+    return 0;
+}
+
+void zvp_share_media_vec_free(zvp_share_media_vec_t *vec)
+{
+    if (!vec) return;
+    free(vec->items);
+    vec->items = NULL;
+    vec->count = 0u;
+    vec->capacity = 0u;
+}
+
+void zvp_share_free_media(zvp_share_ctx_t *ctx)
+{
+    if (!ctx) return;
+    free(ctx->media_items);
+    ctx->media_items = NULL;
+    ctx->media_count = 0u;
+    ctx->media_capacity = 0u;
+    ctx->media_jpg_count = 0u;
+    ctx->media_arw_count = 0u;
+    ctx->media_mp4_count = 0u;
+}
+
+static uint64_t media_sort_key(const zvp_share_media_item_t *it)
+{
+    if (!it || it->year < 1980u || it->month < 1u || it->month > 12u ||
+        it->day < 1u || it->day > 31u) {
+        return 0u;
+    }
+    return ((uint64_t)it->year << 26) |
+           ((uint64_t)it->month << 22) |
+           ((uint64_t)it->day << 17) |
+           ((uint64_t)it->hour << 12) |
+           ((uint64_t)it->min << 6) |
+           (uint64_t)it->sec;
+}
+
 static int cmp_media_desc(const void *a, const void *b)
 {
     const zvp_share_media_item_t *ia = (const zvp_share_media_item_t *)a;
     const zvp_share_media_item_t *ib = (const zvp_share_media_item_t *)b;
-    /* DCF 规范文件夹 (如 101MSDCF > 100MSDCF) 及文件名 (DSC00099 > DSC00001) 倒序即可使最新照片居首 */
-    int rc = strcmp(ib->path, ia->path);
-    return rc;
+    uint64_t ka = media_sort_key(ia);
+    uint64_t kb = media_sort_key(ib);
+    if (kb != ka) {
+        return (kb > ka) ? 1 : -1;
+    }
+    /* 同时间戳（或无时间戳）按 DCF 文件夹与文件名倒序，最新文件居首 */
+    return strcmp(ib->path, ia->path);
 }
 
 void zvp_share_sort_media_desc(zvp_share_media_item_t *items, uint32_t count)
@@ -325,12 +415,14 @@ int zvp_share_save_config(zvp_share_ctx_t *ctx)
 static void update_media_stats(zvp_share_ctx_t *ctx)
 {
     uint32_t jpg = 0u, arw = 0u, mp4 = 0u;
-    for (uint32_t i = 0u; i < ctx->media_count; ++i) {
-        switch (ctx->media_items[i].kind) {
-            case ZVP_MEDIA_JPG: jpg++; break;
-            case ZVP_MEDIA_ARW: arw++; break;
-            case ZVP_MEDIA_MP4: mp4++; break;
-            default: break;
+    if (ctx->media_items) {
+        for (uint32_t i = 0u; i < ctx->media_count; ++i) {
+            switch (ctx->media_items[i].kind) {
+                case ZVP_MEDIA_JPG: jpg++; break;
+                case ZVP_MEDIA_ARW: arw++; break;
+                case ZVP_MEDIA_MP4: mp4++; break;
+                default: break;
+            }
         }
     }
     ctx->media_jpg_count = jpg;
@@ -341,23 +433,29 @@ static void update_media_stats(zvp_share_ctx_t *ctx)
 int zvp_share_refresh_media(zvp_share_ctx_t *ctx)
 {
     if (!ctx || !ctx->ops.scan_dcim) return -1;
-    uint32_t cnt = 0u;
-    int rc = ctx->ops.scan_dcim(ctx->media_items, ZVP_SHARE_MAX_MEDIA, &cnt);
+    zvp_share_media_vec_t vec;
+    vec.items = ctx->media_items;
+    vec.count = 0u;
+    vec.capacity = ctx->media_capacity;
+
+    int rc = ctx->ops.scan_dcim(&vec, ZVP_SHARE_MAX_MEDIA);
+    ctx->media_items = vec.items;
+    ctx->media_capacity = vec.capacity;
     if (rc != 0) {
         return rc;
     }
-    if (cnt > ZVP_SHARE_MAX_MEDIA) {
-        cnt = ZVP_SHARE_MAX_MEDIA;
+    if (vec.count > ZVP_SHARE_MAX_MEDIA) {
+        vec.count = ZVP_SHARE_MAX_MEDIA;
     }
-    ctx->media_count = cnt;
-    zvp_share_sort_media_desc(ctx->media_items, cnt);
+    ctx->media_count = vec.count;
+    zvp_share_sort_media_desc(ctx->media_items, ctx->media_count);
     update_media_stats(ctx);
     ctx->last_scan_ms = share_now_ms(ctx);
 
     char lbuf[128];
     snprintf(lbuf, sizeof(lbuf),
              "[share] scan A:/DCIM count=%u (JPG=%u ARW=%u MP4=%u)",
-             (unsigned)cnt, (unsigned)ctx->media_jpg_count,
+             (unsigned)ctx->media_count, (unsigned)ctx->media_jpg_count,
              (unsigned)ctx->media_arw_count, (unsigned)ctx->media_mp4_count);
     share_log(ctx, lbuf);
     return 0;
@@ -389,6 +487,7 @@ void zvp_share_complete_async(zvp_share_ctx_t *ctx, bool enable, int rc,
         ctx->active_ip[0] = '\0';
         ctx->active_ssid[0] = '\0';
         ctx->last_error[0] = '\0';
+        zvp_share_free_media(ctx);
         if (rc == 0) {
             set_status(ctx, ZVP_TR("已关闭 (Wi-Fi 已下电)", "OFF (Wi-Fi powered down)", "Đã tắt (Wi-Fi ngắt nguồn)", "オフ (Wi-Fi電源断)", "ปิดแล้ว (ปิดไฟ Wi-Fi)", "OFF (Wi-Fi mati)"));
             snprintf(ctx->ftp_status_text, sizeof(ctx->ftp_status_text), "%s",
@@ -578,12 +677,31 @@ int zvp_share_full_reset(zvp_share_ctx_t *ctx)
     ctx->active_ip[0] = '\0';
     ctx->active_ssid[0] = '\0';
     ctx->last_error[0] = '\0';
-    ctx->media_count = 0u;
-    ctx->media_jpg_count = 0u;
-    ctx->media_arw_count = 0u;
-    ctx->media_mp4_count = 0u;
+    zvp_share_free_media(ctx);
     set_status(ctx, ZVP_TR("待机 (无线共享已关闭)", "Standby (Share Wi-Fi OFF)", "Chờ (Chia sẻ đang tắt)", "待機 (共有オフ)", "พร้อม (แชร์ปิดอยู่)", "Siaga (Wi-Fi Berbagi OFF)"));
     return rc;
+}
+
+void zvp_share_mark_quiesced(zvp_share_ctx_t *ctx)
+{
+    if (!ctx) return;
+    ctx->desired_enabled = false;
+    ctx->busy = false;
+    ctx->state = ZVP_SHARE_OFF;
+    ctx->http_running = false;
+    ctx->http_active_reqs = 0u;
+    ctx->http_last_kbps = 0u;
+    ctx->ls_running = false;
+    ctx->ls_peer_count = 0u;
+    ctx->ftp_uploading = false;
+    ctx->ftp_queued = 0u;
+    ctx->ftp_last_kbps = 0u;
+    ctx->ftp_cur_file[0] = '\0';
+    ctx->active_ip[0] = '\0';
+    ctx->active_ssid[0] = '\0';
+    ctx->last_error[0] = '\0';
+    zvp_share_free_media(ctx);
+    set_status(ctx, ZVP_TR("待机 (无线共享已关闭)", "Standby (Share Wi-Fi OFF)", "Chờ (Chia sẻ đang tắt)", "待機 (共有オフ)", "พร้อม (แชร์ปิดอยู่)", "Siaga (Wi-Fi Berbagi OFF)"));
 }
 
 static size_t append_qr_escaped(char *dst, size_t cap, size_t off, const char *src)
@@ -856,12 +974,41 @@ static size_t append_json_str(char *dst, size_t cap, size_t off, const char *s)
     return off;
 }
 
-size_t zvp_share_build_media_json(const zvp_share_ctx_t *ctx, const char *type_filter,
-                                  uint32_t offset, uint32_t limit,
-                                  char *out_buf, size_t cap)
+static void format_media_date_str(const zvp_share_media_item_t *it, char out[12])
 {
-    if (!ctx || !out_buf || cap < 64u) return 0u;
-    if (limit == 0u || limit > 100u) limit = 50u;
+    if (it && it->year >= 1980u && it->year <= 9999u &&
+        it->month >= 1u && it->month <= 12u &&
+        it->day >= 1u && it->day <= 31u) {
+        unsigned y = (unsigned)it->year % 10000u;
+        unsigned m = (unsigned)it->month % 100u;
+        unsigned d = (unsigned)it->day % 100u;
+        snprintf(out, 12u, "%04u-%02u-%02u", y, m, d);
+    } else {
+        out[0] = '\0';
+    }
+}
+
+static void format_media_time_str(const zvp_share_media_item_t *it, char out[12])
+{
+    if (it && it->year >= 1980u && it->year <= 9999u &&
+        it->month >= 1u && it->month <= 12u &&
+        it->day >= 1u && it->day <= 31u) {
+        unsigned hh = (unsigned)it->hour % 100u;
+        unsigned mm = (unsigned)it->min % 100u;
+        unsigned ss = (unsigned)it->sec % 100u;
+        snprintf(out, 12u, "%02u:%02u:%02u", hh, mm, ss);
+    } else {
+        out[0] = '\0';
+    }
+}
+
+size_t zvp_share_build_media_json_ex(const zvp_share_ctx_t *ctx, const char *type_filter,
+                                     const char *date_filter,
+                                     uint32_t offset, uint32_t limit,
+                                     char *out_buf, size_t cap)
+{
+    if (!ctx || !out_buf || cap < 96u) return 0u;
+    if (limit == 0u || limit > 200u) limit = 48u;
 
     uint8_t want_kind = 0u; /* 0 = all */
     if (type_filter) {
@@ -869,37 +1016,91 @@ size_t zvp_share_build_media_json(const zvp_share_ctx_t *ctx, const char *type_f
         else if (strcmp(type_filter, "arw") == 0) want_kind = ZVP_MEDIA_ARW;
         else if (strcmp(type_filter, "mp4") == 0) want_kind = ZVP_MEDIA_MP4;
     }
+    bool has_date_filter = (date_filter && date_filter[0] != '\0');
+    bool want_unknown_date = (has_date_filter && strcmp(date_filter, "unknown") == 0);
+
+    uint32_t filtered_total = 0u;
+    char dates_seen[96][12];
+    uint32_t dates_cnt = 0u;
+    if (ctx->media_items) {
+        for (uint32_t i = 0u; i < ctx->media_count; ++i) {
+            const zvp_share_media_item_t *it = &ctx->media_items[i];
+            if (want_kind != 0u && it->kind != want_kind) continue;
+            char ds[12];
+            format_media_date_str(it, ds);
+            if (ds[0] && dates_cnt < 96u) {
+                if (dates_cnt == 0u || strcmp(dates_seen[dates_cnt - 1u], ds) != 0) {
+                    bool dup = false;
+                    for (uint32_t d = 0u; d < dates_cnt; ++d) {
+                        if (strcmp(dates_seen[d], ds) == 0) { dup = true; break; }
+                    }
+                    if (!dup) {
+                        memcpy(dates_seen[dates_cnt], ds, 12u);
+                        dates_cnt++;
+                    }
+                }
+            }
+            if (has_date_filter) {
+                if (want_unknown_date) {
+                    if (ds[0] != '\0') continue;
+                } else if (strcmp(ds, date_filter) != 0) {
+                    continue;
+                }
+            }
+            filtered_total++;
+        }
+    }
 
     int n = snprintf(out_buf, cap,
-                     "{\"total\":%u,\"jpg\":%u,\"arw\":%u,\"mp4\":%u,\"items\":[",
+                     "{\"total\":%u,\"jpg\":%u,\"arw\":%u,\"mp4\":%u,\"filtered\":%u,\"dates\":[",
                      (unsigned)ctx->media_count, (unsigned)ctx->media_jpg_count,
-                     (unsigned)ctx->media_arw_count, (unsigned)ctx->media_mp4_count);
+                     (unsigned)ctx->media_arw_count, (unsigned)ctx->media_mp4_count,
+                     (unsigned)filtered_total);
     if (n < 0 || (size_t)n >= cap) return 0u;
     size_t pos = (size_t)n;
 
+    for (uint32_t d = 0u; d < dates_cnt && pos + 20u < cap; ++d) {
+        if (d > 0u) out_buf[pos++] = ',';
+        pos = append_json_str(out_buf, cap, pos, dates_seen[d]);
+    }
+    if (pos + 16u >= cap) return 0u;
+    pos += (size_t)snprintf(out_buf + pos, cap - pos, "],\"items\":[");
+
     uint32_t matched = 0u;
     uint32_t emitted = 0u;
-    for (uint32_t i = 0u; i < ctx->media_count; ++i) {
-        const zvp_share_media_item_t *it = &ctx->media_items[i];
-        if (want_kind != 0u && it->kind != want_kind) continue;
-        if (matched++ < offset) continue;
-        if (emitted >= limit) break;
+    if (ctx->media_items) {
+        for (uint32_t i = 0u; i < ctx->media_count; ++i) {
+            const zvp_share_media_item_t *it = &ctx->media_items[i];
+            if (want_kind != 0u && it->kind != want_kind) continue;
+            char ds[12], ts[12];
+            format_media_date_str(it, ds);
+            if (has_date_filter) {
+                if (want_unknown_date) {
+                    if (ds[0] != '\0') continue;
+                } else if (strcmp(ds, date_filter) != 0) {
+                    continue;
+                }
+            }
+            if (matched++ < offset) continue;
+            if (emitted >= limit) break;
 
-        if (pos + 220u >= cap) break;
-        if (emitted > 0u) out_buf[pos++] = ',';
-        const char *kstr = (it->kind == ZVP_MEDIA_JPG) ? "jpg"
-                           : ((it->kind == ZVP_MEDIA_ARW) ? "arw"
-                              : ((it->kind == ZVP_MEDIA_MP4) ? "mp4" : "other"));
-        pos += (size_t)snprintf(out_buf + pos, cap - pos, "{\"path\":");
-        pos = append_json_str(out_buf, cap, pos, it->path);
-        pos += (size_t)snprintf(out_buf + pos, cap - pos, ",\"name\":");
-        pos = append_json_str(out_buf, cap, pos, it->name);
-        pos += (size_t)snprintf(out_buf + pos, cap - pos, ",\"folder\":");
-        pos = append_json_str(out_buf, cap, pos, it->folder);
-        pos += (size_t)snprintf(out_buf + pos, cap - pos,
-                                ",\"kind\":\"%s\",\"size\":%llu}",
-                                kstr, (unsigned long long)it->size_bytes);
-        emitted++;
+            if (pos + 280u >= cap) break;
+            if (emitted > 0u) out_buf[pos++] = ',';
+            format_media_time_str(it, ts);
+            const char *kstr = (it->kind == ZVP_MEDIA_JPG) ? "jpg"
+                               : ((it->kind == ZVP_MEDIA_ARW) ? "arw"
+                                  : ((it->kind == ZVP_MEDIA_MP4) ? "mp4" : "other"));
+            pos += (size_t)snprintf(out_buf + pos, cap - pos, "{\"path\":");
+            pos = append_json_str(out_buf, cap, pos, it->path);
+            pos += (size_t)snprintf(out_buf + pos, cap - pos, ",\"name\":");
+            pos = append_json_str(out_buf, cap, pos, it->name);
+            pos += (size_t)snprintf(out_buf + pos, cap - pos, ",\"folder\":");
+            pos = append_json_str(out_buf, cap, pos, it->folder);
+            pos += (size_t)snprintf(out_buf + pos, cap - pos,
+                                    ",\"kind\":\"%s\",\"size\":%llu,\"date\":\"%s\",\"time\":\"%s\"}",
+                                    kstr, (unsigned long long)it->size_bytes, ds, ts);
+            emitted++;
+        }
     }
 
     if (pos + 3u < cap) {
@@ -908,6 +1109,13 @@ size_t zvp_share_build_media_json(const zvp_share_ctx_t *ctx, const char *type_f
         out_buf[pos] = '\0';
     }
     return pos;
+}
+
+size_t zvp_share_build_media_json(const zvp_share_ctx_t *ctx, const char *type_filter,
+                                  uint32_t offset, uint32_t limit,
+                                  char *out_buf, size_t cap)
+{
+    return zvp_share_build_media_json_ex(ctx, type_filter, NULL, offset, limit, out_buf, cap);
 }
 
 size_t zvp_share_build_config_json(const zvp_share_ctx_t *ctx, char *out_buf, size_t cap)

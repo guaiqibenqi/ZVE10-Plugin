@@ -348,10 +348,14 @@ void zvp_ui_overlay_pb_focus_build(zvp_ui_t *ui, lv_obj_t *scr);
 void zvp_ui_overlay_pb_focus_sync(zvp_ui_t *ui, bool show, int x, int y, int w, int h);
 #endif
 
-/* 右上角温度浮窗（机身/电池），极简无边框按需重绘 */
+/* 右上角温度浮窗（机身/电池）及左下角滤镜名浮窗，极简无边框按需重绘 */
 void zvp_ui_overlay_status_build(zvp_ui_t *ui, lv_obj_t *scr);
 void zvp_ui_overlay_status_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt);
 void zvp_ui_overlay_status_sync(zvp_ui_t *ui, bool show, const zvp_runtime_t *rt);
+#if ZVP_FEAT_LUT
+void zvp_ui_overlay_lut_badge_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt);
+void zvp_ui_overlay_lut_badge_sync(zvp_ui_t *ui, bool show, const zvp_runtime_t *rt);
+#endif
 
 #if ZVP_FEAT_SOUND
 void zvp_ui_sound_trigger_step(int delta, const char *src);

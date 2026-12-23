@@ -28,6 +28,7 @@
     Fsys_Open;
     Fsys_Remove;
     _ZN11ObjAvbbcCmn10OsalSndMsgEjPKhj;
+    _ZN12AvbbcPhycMemC1EjjNS_10CACHE_MODEEj;
     _ZN14GlobalAccessor16SetObjCategoryIDEj;
     _ZN14GlobalAccessor13RegistSwBlockEjPv;
     _ZN3MWF5ObjIf17IssueCommandAsyncEPvPNS_6ObjMsgE;
@@ -70,6 +71,9 @@
     osal_reg_msg_queue_cb;
     osal_unreg_msg_queue_cb;
     _ZN3MWF6ObjPin4SendEjPNS_6ObjMsgE;
+    _ZN5AVBIZ8UNIVERSE10UBbSuspend13SetProcessingEb;
+    _ZN5AVBIZ8UNIVERSE13UBbSuspendSsb13SetProcessingEb;
+    _ZN5MprIf7SuspendEb;
   local:
     *;
 };

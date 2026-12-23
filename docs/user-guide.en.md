@@ -95,7 +95,7 @@ Open **Image -> Video Sampling & Bitrate** to switch readout and encoding pipeli
 
 ## 5. Custom Shutter Sounds
 
-1. Prepare uncompressed **PCM `.wav` files** (`8/16/24/32-bit`, mono/stereo, `8000–192000 Hz`; keep **`<= 1 MB`** and **`<= 5s`**, `0.1–1.5s` best for burst; samples in [`assets/sounds/`](../assets/sounds/)).
+1. Prepare uncompressed **PCM `.wav` files** (`8/16/24/32-bit`, mono/stereo, `8000–192000 Hz`; input WAV **`<= 1 MB`** and **`<= 5s`**, effective hardware playback cap **`~2.06s` / `51,168 B` F0** due to the `51,200 B` DMM APP block—longer clips are auto-trimmed with a 15 ms fade-out to prevent stock reader hang; `0.1–1.5s` best for burst; samples in [`assets/sounds/`](../assets/sounds/)).
 2. Copy into any of these SD card folders (first recommended):
    ```text
    /PRIVATE/M4ROOT/GENERAL/SOUNDS/

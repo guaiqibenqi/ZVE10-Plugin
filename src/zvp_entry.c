@@ -2344,15 +2344,32 @@ static void format_resume_reasons(uint32_t mask, char *buf, size_t cap)
 }
 #endif
 
+/* 唤醒静默窗口：原厂 viewUnified2 / 音频子系统在唤醒后需要时间重建，
+ * 窗口内只做纯内存/SHM 恢复，暂缓 preview get_stock/submit 与快门音 ADF 热重构 (Issue #152) */
+#define ZVP_WAKE_QUIET_MS        3000u
+#define ZVP_WAKE_SOUND_EXTRA_MS  1500u
+
 static void trigger_visual_resume(const char *reason)
 {
+    uint64_t now = zvp_monotonic_ms();
+    uint64_t until = now + ZVP_WAKE_QUIET_MS;
+    if (until > g_rt.wake_quiet_until_ms) {
+        g_rt.wake_quiet_until_ms = until;
+    }
+#if ZVP_FEAT_LUT
+    g_rt.lut.preview_hold = true;
+#endif
+    zvp_logf("[wake] resume(%s) quiet_until=+%ums", reason ? reason : "?",
+             (unsigned)ZVP_WAKE_QUIET_MS);
     size_t mod_cnt = 0u;
     const zvp_module_t *const *mods = zvp_modules_get(&mod_cnt);
     for (size_t i = 0u; i < mod_cnt; ++i) {
         if (mods[i]->on_resume) {
+            zvp_logf("[wake] on_resume %s", mods[i]->name ? mods[i]->name : "?");
             mods[i]->on_resume(&g_rt, reason);
         }
     }
+    zvp_logf("[wake] on_resume done");
 }
 
 static void process_sound_resume_if_needed(uint64_t now)
@@ -2437,7 +2454,9 @@ static void process_sound_resume_if_needed(uint64_t now)
     /* 仅在启动门禁通过且 UI 通道就绪后执行，且非 bin_missing 场景强制 >=5000ms 去抖 */
     if (g_rt.sound_resume_armed &&
         g_rt.boot_evaluated && g_rt.bridge.canvas_ready &&
-        now >= g_rt.sound_resume_due_ms) {
+        now >= g_rt.sound_resume_due_ms &&
+        (g_rt.wake_quiet_until_ms == 0u ||
+         now >= g_rt.wake_quiet_until_ms + ZVP_WAKE_SOUND_EXTRA_MS)) {
         if (!g_rt.sound_resume_urgent &&
             g_rt.last_sound_resume_exec_ms != 0u &&
             (now - g_rt.last_sound_resume_exec_ms) < 5000u) {
@@ -2453,7 +2472,9 @@ static void process_sound_resume_if_needed(uint64_t now)
             char rbuf[64];
             format_resume_reasons(rmask, rbuf, sizeof(rbuf));
             g_rt.last_sound_resume_exec_ms = now;
+            zvp_logf("[wake] sound rebuild begin (%s)", rbuf);
             zvp_sound_invalidate_for_resume(&g_rt.sound, g_rt.shutter_sound_enabled, rbuf);
+            zvp_logf("[wake] sound rebuild end prepared=%d", g_rt.sound.prepared ? 1 : 0);
             g_rt.handled_audio_resume_seq = zvp_sound_hook_get_resume_seq();
             (void)zvp_sound_hook_take_resume_reasons();
         }
@@ -2845,7 +2866,22 @@ static void runtime_on_animate_at(uint64_t now)
 #else
     bool awbl_overlay_active = false;
 #endif
-    bool status_overlay_active = temp_overlay_active || awbl_overlay_active;
+#if ZVP_FEAT_LUT
+    bool lut_badge_overlay_active = !g_rt.input.menu_visible && !g_rt.input.lut_drawer_open &&
+                                    !g_rt.input.playback_active &&
+#if ZVP_FEAT_PALETTE
+                                    !g_rt.palette.enabled &&
+#endif
+#if ZVP_FEAT_ZOOM_LEVER
+                                    !g_rt.input.mode_dial_visible &&
+#endif
+                                    g_rt.lut.active_sel > 0u &&
+                                    g_rt.lut.active_sel < g_rt.lut.num_slots;
+#else
+    bool lut_badge_overlay_active = false;
+#endif
+    bool status_overlay_active = temp_overlay_active || awbl_overlay_active ||
+                                 lut_badge_overlay_active;
     bool any_display_active = overlay_active || status_overlay_active || pose_overlay_active;
 #if ZVP_FEAT_ASPECT
     bool aspect_active = zvp_aspect_should_display(&g_rt.aspect, g_rt.input.menu_visible);
@@ -3349,7 +3385,7 @@ bool zvp_runtime_on_exposure_osal_msg(uint32_t msg_id,
     if (!zvp_shutter_parse_osal_exposure_pkt(pkt, pkt_len, &exp_pkt)) {
         return false;
     }
-#if ZVP_FEAT_FOCUS_BRACKET
+#if ZVP_FEAT_FOCUS_BRACKET || ZVP_FEAT_FILM_BRACKET
     __atomic_add_fetch(&g_rt.fb_exp_seq, 1u, __ATOMIC_RELEASE);
 #endif
     if (!g_rt.plugin_active || !g_rt.shutter_sound_enabled ||
@@ -3362,7 +3398,7 @@ bool zvp_runtime_on_exposure_osal_msg(uint32_t msg_id,
         return zvp_sound_play_prepared(&g_rt.sound, now);
     }
     return false;
-#elif ZVP_FEAT_FOCUS_BRACKET
+#elif ZVP_FEAT_FOCUS_BRACKET || ZVP_FEAT_FILM_BRACKET
     if (!pkt || pkt_len < 28u || pkt[0] != 4u) {
         return false;
     }
@@ -3984,7 +4020,7 @@ void _ZN2ux6wgtsys12WidgetSystem16postMouseReleaseEhhNS_4core8MsecTimeE(void *se
 
 uint32_t zvp_runtime_get_exposure_seq(void)
 {
-#if ZVP_FEAT_FOCUS_BRACKET
+#if ZVP_FEAT_FOCUS_BRACKET || ZVP_FEAT_FILM_BRACKET
     return __atomic_load_n(&g_rt.fb_exp_seq, __ATOMIC_ACQUIRE);
 #else
     return 0u;
@@ -4692,18 +4728,29 @@ static void observe_vdf_yuv_rect(void *vdf_self, const void *prm_buf, const char
     }
 
     /* 主 LCD LiveView 通道为 41 (0x29)；仅在收到合理屏幕矩形时更新观测缓存 */
-    if (ch == 41u &&
-        dst_w >= 160 && dst_h >= 120 &&
-        dst_x >= 0 && dst_y >= 0 &&
-        (int32_t)dst_x + (int32_t)dst_w <= ZVP_SCREEN_WIDTH &&
-        (int32_t)dst_y + (int32_t)dst_h <= ZVP_SCREEN_HEIGHT) {
-        g_rt.pending_vdf_x = dst_x;
-        g_rt.pending_vdf_y = dst_y;
-        g_rt.pending_vdf_w = dst_w;
-        g_rt.pending_vdf_h = dst_h;
-        g_rt.pending_vdf_valid = true;
-        __sync_synchronize();
-        g_rt.aspect_hw_dirty = true;
+    if (ch == 41u) {
+        static bool s_vdf_yuv_hidden = false;
+        if (dst_w == 0 && dst_h == 0) {
+            s_vdf_yuv_hidden = true;
+        } else if (dst_w >= 160 && dst_h >= 120 &&
+                   dst_x >= 0 && dst_y >= 0 &&
+                   (int32_t)dst_x + (int32_t)dst_w <= ZVP_SCREEN_WIDTH &&
+                   (int32_t)dst_y + (int32_t)dst_h <= ZVP_SCREEN_HEIGHT) {
+            if (s_vdf_yuv_hidden) {
+                s_vdf_yuv_hidden = false;
+#if ZVP_FEAT_LUT
+                /* 从自动检视/回放 (0,0,0,0) 恢复取景 YUV 时，精准重武装 3D LUT DMA */
+                __atomic_store_n(&g_rt.lut_rearm_pending, true, __ATOMIC_RELEASE);
+#endif
+            }
+            g_rt.pending_vdf_x = dst_x;
+            g_rt.pending_vdf_y = dst_y;
+            g_rt.pending_vdf_w = dst_w;
+            g_rt.pending_vdf_h = dst_h;
+            g_rt.pending_vdf_valid = true;
+            __sync_synchronize();
+            g_rt.aspect_hw_dirty = true;
+        }
     }
 }
 
@@ -4770,4 +4817,114 @@ int _ZN17OBJAVBBCBASECLASS5VdfCh14getPanelAspectERN3VDF34VDF_PRM_DISP_GET_PANEL_
         }
     }
     return rc;
+}
+
+/* ============================================================================
+ * 系统级休眠/挂起拦截（覆盖物理关机、自动节电休眠、低电量与过热保护）
+ * 在进入内核休眠前同步关闭无线文件共享并彻底卸载 bcmdhd / 断电 BCM4339，
+ * 防止休眠后 SDIO/Wi-Fi 驱动卡死导致半按快门无法唤醒与看门狗冷重启。
+ * ========================================================================== */
+static void quiesce_share_on_suspend(const char *hook_name)
+{
+#if ZVP_FEAT_FILE_SHARE && !defined(ZVP_HOST_TEST)
+    if (!__atomic_load_n(&s_is_im_process, __ATOMIC_ACQUIRE) ||
+        should_bypass_all() || !g_rt.plugin_active) {
+        return;
+    }
+    bool need = (g_rt.share.state != ZVP_SHARE_OFF) ||
+                g_rt.share.desired_enabled ||
+                g_rt.share.busy ||
+                zvp_share_plat_is_wifi_active();
+    if (!need) {
+        return;
+    }
+    zvp_logf("[share] suspend hook (%s): quiescing active Wi-Fi before suspend",
+             hook_name ? hook_name : "?");
+    zvp_share_plat_quiesce();
+    zvp_share_mark_quiesced(&g_rt.share);
+#else
+    (void)hook_name;
+#endif
+}
+
+typedef void (*fn_ubb_suspend_set_proc_t)(void *self, bool processing);
+typedef int  (*fn_mpr_if_suspend_t)(void *self, bool param);
+
+static volatile bool s_saw_suspend_for_resume = false;
+
+static void notify_power_suspend_state(bool entering)
+{
+#if !defined(ZVP_HOST_TEST)
+    if (!__atomic_load_n(&s_is_im_process, __ATOMIC_ACQUIRE) ||
+        should_bypass_all() || !g_rt.plugin_active) {
+        return;
+    }
+    if (entering) {
+        __atomic_store_n(&s_saw_suspend_for_resume, true, __ATOMIC_RELEASE);
+    } else if (__atomic_exchange_n(&s_saw_suspend_for_resume, false, __ATOMIC_ACQ_REL)) {
+        /* 休眠唤醒必定通知色彩引擎等模块重刷硬件 SRAM（避免浅休眠 DRAM 未清零时漏刷 3D LUT） */
+        __atomic_add_fetch(&g_rt.power_resume_seq, 1u, __ATOMIC_ACQ_REL);
+    }
+#else
+    (void)entering;
+#endif
+}
+
+void _ZN5AVBIZ8UNIVERSE10UBbSuspend13SetProcessingEb(void *self, bool processing)
+{
+    static fn_ubb_suspend_set_proc_t real_fn = NULL;
+    fn_ubb_suspend_set_proc_t fn = __atomic_load_n(&real_fn, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (fn_ubb_suspend_set_proc_t)dlsym(RTLD_NEXT, "_ZN5AVBIZ8UNIVERSE10UBbSuspend13SetProcessingEb");
+        if (fn) {
+            __atomic_store_n(&real_fn, fn, __ATOMIC_RELEASE);
+        }
+    }
+    if (processing) {
+        notify_power_suspend_state(true);
+        quiesce_share_on_suspend("UBbSuspend");
+    }
+    if (fn) {
+        fn(self, processing);
+    }
+    if (!processing) {
+        notify_power_suspend_state(false);
+    }
+}
+
+void _ZN5AVBIZ8UNIVERSE13UBbSuspendSsb13SetProcessingEb(void *self, bool processing)
+{
+    static fn_ubb_suspend_set_proc_t real_fn = NULL;
+    fn_ubb_suspend_set_proc_t fn = __atomic_load_n(&real_fn, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (fn_ubb_suspend_set_proc_t)dlsym(RTLD_NEXT, "_ZN5AVBIZ8UNIVERSE13UBbSuspendSsb13SetProcessingEb");
+        if (fn) {
+            __atomic_store_n(&real_fn, fn, __ATOMIC_RELEASE);
+        }
+    }
+    if (processing) {
+        notify_power_suspend_state(true);
+        quiesce_share_on_suspend("UBbSuspendSsb");
+    }
+    if (fn) {
+        fn(self, processing);
+    }
+    if (!processing) {
+        notify_power_suspend_state(false);
+    }
+}
+
+int _ZN5MprIf7SuspendEb(void *self, bool param)
+{
+    static fn_mpr_if_suspend_t real_fn = NULL;
+    fn_mpr_if_suspend_t fn = __atomic_load_n(&real_fn, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (fn_mpr_if_suspend_t)dlsym(RTLD_NEXT, "_ZN5MprIf7SuspendEb");
+        if (fn) {
+            __atomic_store_n(&real_fn, fn, __ATOMIC_RELEASE);
+        }
+    }
+    notify_power_suspend_state(true);
+    quiesce_share_on_suspend("MprIf::Suspend");
+    return fn ? fn(self, param) : 0;
 }

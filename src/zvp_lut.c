@@ -1805,6 +1805,12 @@ static void refresh_preview_if_needed(zvp_lut_ctx_t *ctx, uint32_t sel)
     }
     zvp_lut_preview_info_t info;
     memset(&info, 0, sizeof(info));
+    if (ctx->preview_hold) {
+        /* 唤醒静默期：原厂视图管线可能尚未重建完成，暂缓原生调用，由上层在窗口结束后补刷 */
+        info.rc = -EAGAIN;
+        ctx->last_preview = info;
+        return;
+    }
     int rc = ctx->ops.refresh_preview(ctx->sharpness[sel], &ctx->native_sharpness, &info);
     if (info.rc == 0 && rc != 0) {
         info.rc = rc;
@@ -2027,6 +2033,37 @@ int zvp_lut_probe_kernel_intact(zvp_lut_ctx_t *ctx, bool *out_intact)
         *out_intact = active_ok;
     }
     return 0;
+}
+
+int zvp_lut_rearm_live_lut3d(zvp_lut_ctx_t *ctx)
+{
+    if (!ctx || !ctx->initialized || !ctx->hook_installed ||
+        !ctx->ops.phys_read || !ctx->ops.phys_write) {
+        return 0;
+    }
+    if (ctx->active_sel == 0u && !ctx->pal_override_active) {
+        return 0;
+    }
+    uint32_t hdr[3] = { 0u, 0u, 0u }; /* magic, proto_ver, mode */
+    if (ctx->ops.phys_read(ZVP_COLOR_SHM_PA, hdr, sizeof(hdr)) != 0) {
+        return -EIO;
+    }
+    if (hdr[0] != ZVP_COLOR_MAGIC || hdr[1] != ZVP_COLOR_PROTO_VER ||
+        hdr[2] != ZVP_COLOR_MODE_ACTIVE) {
+        return 0;
+    }
+
+    uint8_t refs[ZVP_COLOR_MAT_CACHE_TOTAL_CNT];
+    uint8_t pads[ZVP_COLOR_MAT_CACHE_TOTAL_CNT];
+    memset(refs, 3u, sizeof(refs));
+    memset(pads, 0u, sizeof(pads));
+    int rc = ctx->ops.phys_write(ZVP_COLOR_SHM_PA + (uint32_t)offsetof(zvp_color_shm_t, coord_lut_refresh),
+                                 refs, sizeof(refs));
+    if (rc == 0) {
+        rc = ctx->ops.phys_write(ZVP_COLOR_SHM_PA + (uint32_t)offsetof(zvp_color_shm_t, coord_lut_pad),
+                                 pads, sizeof(pads));
+    }
+    return rc;
 }
 
 int zvp_lut_ensure_kernel_ready(zvp_lut_ctx_t *ctx)

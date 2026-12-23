@@ -220,6 +220,16 @@ static int lut_plat_refresh_preview(int8_t req_sharpness,
     fn_get_stock_t fn_get    = (fn_get_stock_t)(vb + 0x005C03F5u);
     fn_submit_t    fn_submit = (fn_submit_t)(vb + 0x005C0469u);
 
+    /* 失败节流：get_stock 失败后 1000ms 内不再敲打原厂视图管线，
+     * 避免唤醒/巡检自愈循环在 viewUnified2 半重建状态下高频重入 (Issue #152) */
+    static uint64_t s_fail_hold_until_ms = 0u;
+    uint64_t call_now = zvp_monotonic_ms();
+    if (s_fail_hold_until_ms != 0u && call_now < s_fail_hold_until_ms) {
+        local.rc = -EAGAIN;
+        if (out_info) *out_info = local;
+        return local.rc;
+    }
+
     int32_t style = 0, box = 0, contrast = 0, saturation = 0, stock_sharp = 0;
     int rc = fn_get(0u, 0u, &style, &box, &contrast, &saturation, &stock_sharp, 0, 0);
     local.style = style;
@@ -234,13 +244,15 @@ static int lut_plat_refresh_preview(int8_t req_sharpness,
     static int32_t  s_last_ok_rc = 0x7fffffff;
     uint64_t log_now = zvp_monotonic_ms();
 
-    if (rc != 0 || (uint32_t)style > 19u) {
+    if (rc != 0 || (uint32_t)style > 19u || !zvp_lut_sharpness_valid(stock_sharp)) {
         local.rc = (rc != 0) ? rc : -EINVAL;
+        s_fail_hold_until_ms = call_now + 1000u;
         if (local.rc != s_last_err_rc || log_now < s_last_err_log_ms ||
             (log_now - s_last_err_log_ms) >= 2000u) {
             s_last_err_rc = local.rc;
             s_last_err_log_ms = log_now;
-            zvp_logf("[lut] preview get_stock failed rc=%d style=%d", rc, (int)style);
+            zvp_logf("[lut] preview get_stock failed rc=%d style=%d sharp=%d",
+                     rc, (int)style, (int)stock_sharp);
         }
         if (out_info) *out_info = local;
         return local.rc;
@@ -249,6 +261,7 @@ static int lut_plat_refresh_preview(int8_t req_sharpness,
     if (io_native_sharpness && zvp_lut_sharpness_valid(stock_sharp)) {
         *io_native_sharpness = (int8_t)stock_sharp;
     }
+    s_fail_hold_until_ms = 0u;
 
     int32_t eff_sharp = req_sharpness;
     if (eff_sharp == ZVP_LUT_SHARPNESS_NATIVE) {

@@ -201,7 +201,7 @@ static bool handle_fs_req(int fd, zvp_share_ctx_t *ctx, const char *query,
         }
     }
 
-    const uint32_t max_entries = 256u;
+    const uint32_t max_entries = 2048u;
     zvp_share_fs_entry_t *entries = (zvp_share_fs_entry_t *)calloc(max_entries, sizeof(*entries));
     if (!entries) {
         static const char k_err[] = "{\"ok\":false,\"err\":\"oom\"}";
@@ -359,13 +359,19 @@ static bool etag_matches_header(const char *req_hdrs, const char *etag)
 static uint64_t lookup_cached_size(const zvp_share_ctx_t *ctx, const char *path)
 {
     if (!ctx || !path) return 0u;
-    uint32_t cnt = (ctx->media_count <= ZVP_SHARE_MAX_MEDIA) ? ctx->media_count : ZVP_SHARE_MAX_MEDIA;
-    for (uint32_t i = 0u; i < cnt; ++i) {
-        if (strcmp(ctx->media_items[i].path, path) == 0) {
-            return ctx->media_items[i].size_bytes;
+    uint64_t found = 0u;
+    pthread_mutex_lock(&s_media_lock);
+    if (ctx->media_items) {
+        uint32_t cnt = (ctx->media_count <= ctx->media_capacity) ? ctx->media_count : ctx->media_capacity;
+        for (uint32_t i = 0u; i < cnt; ++i) {
+            if (strcmp(ctx->media_items[i].path, path) == 0) {
+                found = ctx->media_items[i].size_bytes;
+                break;
+            }
         }
     }
-    return 0u;
+    pthread_mutex_unlock(&s_media_lock);
+    return found;
 }
 
 static const char *mime_for_kind(zvp_share_media_kind_t k)
@@ -407,13 +413,27 @@ static bool handle_thumb_req(int fd, zvp_share_ctx_t *ctx, const char *query,
     zvp_share_media_kind_t kind = zvp_share_classify_media(path);
     if (kind == ZVP_MEDIA_MP4 &&
         ctx->ops.open_ro && ctx->ops.read_ro && ctx->ops.close_ro && ctx->ops.stat_path) {
-        /* 索尼 XAVC S 伴生封面路径: <drv>:/PRIVATE/M4ROOT/CLIP/C0052.MP4 -> <drv>:/PRIVATE/M4ROOT/THMBNL/C0052T01.JPG */
-        char clip_prefix[32];
+        /* 索尼 XAVC S 伴生封面路径:
+         *   <drv>:/PRIVATE/M4ROOT/CLIP/C0052.MP4    -> <drv>:/PRIVATE/M4ROOT/THMBNL/C0052T01.JPG
+         *   <drv>:/PRIVATE/M4ROOT/SUB/C0052S01.MP4  -> <drv>:/PRIVATE/M4ROOT/THMBNL/C0052T01.JPG */
+        char clip_prefix[32], sub_prefix[32];
         snprintf(clip_prefix, sizeof(clip_prefix), "%c:/PRIVATE/M4ROOT/CLIP/", path[0]);
+        snprintf(sub_prefix, sizeof(sub_prefix), "%c:/PRIVATE/M4ROOT/SUB/", path[0]);
+        const char *fname = NULL;
+        bool is_sub_proxy = false;
         if (strncasecmp(path, clip_prefix, strlen(clip_prefix)) == 0) {
-            const char *fname = path + strlen(clip_prefix);
+            fname = path + strlen(clip_prefix);
+        } else if (strncasecmp(path, sub_prefix, strlen(sub_prefix)) == 0) {
+            fname = path + strlen(sub_prefix);
+            is_sub_proxy = true;
+        }
+        if (fname) {
             const char *dot = strrchr(fname, '.');
             size_t base_len = dot ? (size_t)(dot - fname) : strlen(fname);
+            if (is_sub_proxy && base_len > 3u &&
+                strncasecmp(fname + base_len - 3u, "S01", 3u) == 0) {
+                base_len -= 3u;
+            }
             if (base_len > 0u && base_len < 40u) {
                 char base[48];
                 memcpy(base, fname, base_len);
@@ -878,13 +898,15 @@ static bool dispatch_one_request(int cfd, zvp_share_ctx_t *ctx, uint8_t *io_buf,
         }
     } else if (is_get && strcmp(target, "/api/media") == 0) {
         char tf[16] = "all";
+        char df[16] = { 0 };
         char ob[16] = { 0 }, lb[16] = { 0 }, rs[8] = { 0 };
         (void)extract_query_param(query, "type", tf, sizeof(tf));
+        (void)extract_query_param(query, "date", df, sizeof(df));
         (void)extract_query_param(query, "offset", ob, sizeof(ob));
         (void)extract_query_param(query, "limit", lb, sizeof(lb));
         (void)extract_query_param(query, "rescan", rs, sizeof(rs));
         uint32_t off = ob[0] ? (uint32_t)atoi(ob) : 0u;
-        uint32_t lim = lb[0] ? (uint32_t)atoi(lb) : 40u;
+        uint32_t lim = lb[0] ? (uint32_t)atoi(lb) : 48u;
         size_t jlen = 0u;
         /* 首页加载/下拉刷新/切换分类 (offset=0) 自动重扫 SD 卡（300ms 防抖），彻底解决录完视频不显示 MP4 */
         pthread_mutex_lock(&s_media_lock);
@@ -895,7 +917,7 @@ static bool dispatch_one_request(int cfd, zvp_share_ctx_t *ctx, uint8_t *io_buf,
                 s_last_http_scan_ms = now_ms;
             }
         }
-        jlen = zvp_share_build_media_json(ctx, tf, off, lim, (char *)io_buf, io_cap);
+        jlen = zvp_share_build_media_json_ex(ctx, tf, df[0] ? df : NULL, off, lim, (char *)io_buf, io_cap);
         pthread_mutex_unlock(&s_media_lock);
         cont = send_simple_resp(cfd, 200, "OK", "application/json; charset=utf-8",
                                 io_buf, jlen,

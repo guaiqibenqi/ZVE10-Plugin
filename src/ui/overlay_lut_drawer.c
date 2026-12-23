@@ -1630,6 +1630,7 @@ bool zvp_ui_overlay_lut_drawer_on_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t 
         } else if (act_mask & ZVP_ACT_NAV_ENTER) {
             uint32_t slot = s_drw.row_slots[r];
             zvp_ui_lut_trigger_preview_slot(rt, slot, true, "drawer_ok_sel");
+            close_drawer(rt, "drawer_ok_sel");
         } else if (act_mask & ZVP_ACT_NAV_RIGHT) {
             if (rt->lut.active_sel != s_drw.row_slots[r]) {
                 zvp_ui_lut_trigger_preview_slot(rt, s_drw.row_slots[r], true, "drawer_right_apply");
@@ -1660,6 +1661,7 @@ bool zvp_ui_overlay_lut_drawer_on_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t 
             }
         } else if (act_mask & ZVP_ACT_NAV_ENTER) {
             on_off_clicked(NULL);
+            close_drawer(rt, "drawer_ok_off");
         }
         return true;
     }

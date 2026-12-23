@@ -3,6 +3,12 @@
 #include "zvp_abi.h"
 #if ZVP_FEAT_SOUND
 #include "zvp_sound.h"
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #endif
 #if ZVP_FEAT_ASPECT
 #include "zvp_aspect.h"
@@ -878,6 +884,67 @@ static void test_sound_wav_and_f0_conversion(void)
 
     remove("zvp_test_sample.bin");
     remove("zvp_test_shutter.bin");
+
+    /* 8. 回归测试：DMM 单块安全上限与超长 WAV 平滑截断（防 Sony AvbbcFileReader::Read 死循环） */
+    assert(zvp_sound_safe_f0_limit_for_block(0u) == 51168u);
+    assert(zvp_sound_safe_f0_limit_for_block(51200u) == 51168u);
+    assert(zvp_sound_safe_f0_limit_for_block(29440u) == 29408u);
+    assert(zvp_sound_max_f0_bytes() == 51168u);
+    {
+        const char *tmp_dir = "zvp_test_snd_limit_dir";
+        const char *tmp_wav = "zvp_test_snd_limit_dir/long_30s.wav";
+#ifdef _WIN32
+        _mkdir(tmp_dir);
+#else
+        mkdir(tmp_dir, 0755);
+#endif
+        const uint32_t l_frames = 72000u; /* 3.0s @ 24kHz mono 16-bit (F0 ~74,336 B > 51,200 B) */
+        const uint32_t l_data = l_frames * 2u;
+        const uint32_t l_total = 44u + l_data;
+        uint8_t *lbuf = (uint8_t *)calloc(1u, l_total);
+        assert(lbuf != NULL);
+        memcpy(lbuf, "RIFF", 4);
+        put_le32(lbuf + 4, l_total - 8u);
+        memcpy(lbuf + 8, "WAVE", 4);
+        memcpy(lbuf + 12, "fmt ", 4);
+        put_le32(lbuf + 16, 16u);
+        put_le16(lbuf + 20, 1u);
+        put_le16(lbuf + 22, 1u);
+        put_le32(lbuf + 24, 24000u);
+        put_le32(lbuf + 28, 24000u * 2u);
+        put_le16(lbuf + 32, 2u);
+        put_le16(lbuf + 34, 16u);
+        memcpy(lbuf + 36, "data", 4);
+        put_le32(lbuf + 40, l_data);
+        for (uint32_t i = 0u; i < l_frames; i++) {
+            int16_t s = (int16_t)((i % 48u < 24u) ? 10000 : -10000);
+            put_le16(lbuf + 44u + i * 2u, (uint16_t)s);
+        }
+        FILE *lfp = fopen(tmp_wav, "wb");
+        assert(lfp != NULL);
+        assert(fwrite(lbuf, 1u, l_total, lfp) == l_total);
+        fclose(lfp);
+        free(lbuf);
+
+        zvp_sound_mgr_t lmgr;
+        memset(&lmgr, 0, sizeof(lmgr));
+        snprintf(lmgr.override_dir, sizeof(lmgr.override_dir), "%s", tmp_dir);
+        snprintf(lmgr.active_bin_path, sizeof(lmgr.active_bin_path), "zvp_test_shutter_trim.bin");
+        zvp_sound_scan(&lmgr);
+        assert(lmgr.count == 3u);
+        assert(zvp_sound_select(&lmgr, 0u));
+        assert(lmgr.prepared);
+        assert(lmgr.last_f0_bytes == 51168u);
+        assert(lmgr.last_f0_bytes < ZVP_SOUND_APP_BLOCK_DEFAULT_BYTES);
+
+        remove("zvp_test_shutter_trim.bin");
+        remove(tmp_wav);
+#ifdef _WIN32
+        _rmdir(tmp_dir);
+#else
+        rmdir(tmp_dir);
+#endif
+    }
 }
 #endif /* ZVP_FEAT_SOUND */
 
@@ -10797,10 +10864,12 @@ static void test_pose_v2_gravity_rocker_and_fade(void)
     assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W_AUX, false, 152u) == ZVP_ACT_CONSUME_SYS);
     assert(st.awb_lock_toggle_seq == 0u);
 
+#if ZVP_FEAT_ZOOM_LEVER && ZVP_FEAT_REC_LOCK
     /* 线稿关闭后的下一次按下：毫秒归还原 W/T 自定义功能 */
     assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 200u) == ZVP_ACT_CONSUME_SYS);
     assert(st.awb_lock_toggle_seq == 1u);
     assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, false, 230u) == ZVP_ACT_CONSUME_SYS);
+#endif
 
     /* 线稿开启 + 纯净态：转拨轮与按 ISO 触发淡出信号且透传，S1 触发立即恢复且透传 */
     zvp_input_set_pose_runtime_flags(&st, true, true, true);
@@ -11634,6 +11703,7 @@ static void test_rec_lock_state_machine_and_zoom_lever(void)
     assert(!zvp_rec_lock_is_awb_locked(&reloaded));
     assert(!s_rl_mock.cfg_exists && s_rl_mock.cfg_removes >= 1);
 
+#if ZVP_FEAT_ZOOM_LEVER
     /* 8. 变焦拨杆 ZVP_ZOOM_FUNC_AWB_LOCK：不占虚拟槽，按下递增原子计数并吞掉按键 */
     assert(zvp_zoom_func_selectable(ZVP_ZOOM_FUNC_AWB_LOCK));
     zvp_zoom_slot_plan_t plan;
@@ -11650,6 +11720,7 @@ static void test_rec_lock_state_machine_and_zoom_lever(void)
     uint32_t act_r = zvp_input_process_key(&ist, ZVP_KEY_ZOOM_W, false, 14050u);
     assert(act_r == ZVP_ACT_CONSUME_SYS);
     assert(ist.awb_lock_toggle_seq == 1u);
+#endif
 
     printf("  [OK] test_rec_lock_state_machine_and_zoom_lever\n");
 }
@@ -11938,6 +12009,96 @@ int main(void)
         assert(sj > 0u && strstr(jbuf, "\"http_kbps\":") != NULL);
         assert(strstr(jbuf, "\"localsend_enabled\":1") != NULL);
         assert(strstr(jbuf, "\"localsend_peers\":1") != NULL);
+
+        /* Issue #145: 超过 512 文件不截断 + FAT 日期解码 + 按拍摄日期倒序混排与日期过滤 */
+        {
+            zvp_share_media_item_t dt_it;
+            memset(&dt_it, 0, sizeof(dt_it));
+            /* 2026-12-22 14:30:10 -> fat_date=((46<<9)|(12<<5)|22), fat_time=((14<<11)|(30<<5)|5) */
+            uint16_t fdate = (uint16_t)(((2026u - 1980u) << 9) | (12u << 5) | 22u);
+            uint16_t ftime = (uint16_t)((14u << 11) | (30u << 5) | 5u);
+            assert(zvp_share_decode_fat_datetime(fdate, ftime, &dt_it));
+            assert(dt_it.year == 2026u && dt_it.month == 12u && dt_it.day == 22u);
+            assert(dt_it.hour == 14u && dt_it.min == 30u && dt_it.sec == 10u);
+            assert(!zvp_share_decode_fat_datetime(0u, 0u, &dt_it));
+            assert(!zvp_share_decode_fat_datetime(0xFFFFu, 0u, &dt_it));
+
+            zvp_share_media_vec_t vec = { NULL, 0u, 0u };
+            for (uint32_t i = 0u; i < 600u; ++i) {
+                zvp_share_media_item_t mi;
+                memset(&mi, 0, sizeof(mi));
+                snprintf(mi.path, sizeof(mi.path), "A:/DCIM/100MSDCF/DSC%05u.JPG", (unsigned)i);
+                snprintf(mi.name, sizeof(mi.name), "DSC%05u.JPG", (unsigned)i);
+                snprintf(mi.folder, sizeof(mi.folder), "100MSDCF");
+                mi.kind = ZVP_MEDIA_JPG;
+                mi.size_bytes = 1024u + i;
+                mi.year = 2026u;
+                mi.month = 12u;
+                mi.day = (i < 300u) ? 20u : 21u;
+                mi.hour = 10u;
+                mi.min = (uint8_t)(i % 60u);
+                mi.sec = 0u;
+                assert(zvp_share_media_vec_push(&vec, &mi, ZVP_SHARE_MAX_MEDIA) == 0);
+            }
+            /* 加入 2026-12-22 的 MP4（最新），应排在全部 600 张 JPG 之前 */
+            for (uint32_t m = 0u; m < 10u; ++m) {
+                zvp_share_media_item_t mv;
+                memset(&mv, 0, sizeof(mv));
+                snprintf(mv.path, sizeof(mv.path), "A:/PRIVATE/M4ROOT/CLIP/C%04u.MP4", (unsigned)m);
+                snprintf(mv.name, sizeof(mv.name), "C%04u.MP4", (unsigned)m);
+                snprintf(mv.folder, sizeof(mv.folder), "CLIP");
+                mv.kind = ZVP_MEDIA_MP4;
+                mv.size_bytes = 5000000u + m;
+                mv.year = 2026u; mv.month = 12u; mv.day = 22u;
+                mv.hour = 15u; mv.min = (uint8_t)m; mv.sec = 0u;
+                assert(zvp_share_media_vec_push(&vec, &mv, ZVP_SHARE_MAX_MEDIA) == 0);
+            }
+            assert(vec.count == 610u && vec.capacity >= 610u);
+            zvp_share_sort_media_desc(vec.items, vec.count);
+            assert(vec.items[0].kind == ZVP_MEDIA_MP4 && strcmp(vec.items[0].name, "C0009.MP4") == 0);
+
+            sh.media_items = vec.items;
+            sh.media_count = vec.count;
+            sh.media_capacity = vec.capacity;
+            sh.media_jpg_count = 600u;
+            sh.media_arw_count = 0u;
+            sh.media_mp4_count = 10u;
+
+            char mj[4096];
+            size_t mn = zvp_share_build_media_json_ex(&sh, "all", NULL, 0u, 5u, mj, sizeof(mj));
+            assert(mn > 0u);
+            assert(strstr(mj, "\"total\":610") != NULL);
+            assert(strstr(mj, "\"mp4\":10") != NULL);
+            assert(strstr(mj, "\"filtered\":610") != NULL);
+            assert(strstr(mj, "\"dates\":[\"2026-12-22\",\"2026-12-21\",\"2026-12-20\"]") != NULL);
+            assert(strstr(mj, "\"date\":\"2026-12-22\"") != NULL);
+
+            /* 按指定日期过滤 */
+            size_t dn = zvp_share_build_media_json_ex(&sh, "all", "2026-12-20", 0u, 5u, mj, sizeof(mj));
+            assert(dn > 0u && strstr(mj, "\"filtered\":300") != NULL);
+            assert(strstr(mj, "\"date\":\"2026-12-20\"") != NULL);
+            assert(strstr(mj, "\"date\":\"2026-12-22\"") == NULL);
+
+            zvp_share_free_media(&sh);
+            assert(sh.media_items == NULL && sh.media_count == 0u && sh.media_capacity == 0u);
+        }
+
+        /* 休眠静默标记：清空运行态但必须保留用户配置（免闪存重读） */
+        sh.desired_enabled = true;
+        sh.busy = true;
+        sh.state = ZVP_SHARE_READY;
+        sh.http_running = true;
+        sh.ls_running = true;
+        sh.ftp_uploading = true;
+        snprintf(sh.active_ip, sizeof(sh.active_ip), "192.168.1.49");
+        snprintf(sh.active_ssid, sizeof(sh.active_ssid), "B10-2306");
+        snprintf(sh.cfg.sta_ssid, sizeof(sh.cfg.sta_ssid), "B10-2306");
+        sh.cfg.wifi_mode = ZVP_SHARE_WIFI_STA;
+        zvp_share_mark_quiesced(&sh);
+        assert(sh.state == ZVP_SHARE_OFF && !sh.desired_enabled && !sh.busy);
+        assert(!sh.http_running && !sh.ls_running && !sh.ftp_uploading);
+        assert(sh.active_ip[0] == '\0' && sh.active_ssid[0] == '\0' && sh.ls_peer_count == 0u);
+        assert(sh.cfg.wifi_mode == ZVP_SHARE_WIFI_STA && strcmp(sh.cfg.sta_ssid, "B10-2306") == 0);
 
         /* 复位回到默认待机 */
         assert(zvp_share_full_reset(&sh) == 0 && sh.state == ZVP_SHARE_OFF);

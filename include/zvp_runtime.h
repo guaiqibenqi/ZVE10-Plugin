@@ -480,9 +480,12 @@ typedef struct zvp_runtime {
     uint64_t last_safety_poll_ms;
     uint64_t safety_toast_until_ms;
 #endif
+#if ZVP_FEAT_FOCUS_BRACKET || ZVP_FEAT_FILM_BRACKET
+    /* 对焦包围与胶片包围共用的曝光确认序列号，解耦自 FOCUS_BRACKET（Issue #153） */
+    volatile uint32_t fb_exp_seq;
+#endif
 #if ZVP_FEAT_FOCUS_BRACKET
     zvp_fb_ctx_t fb;
-    volatile uint32_t fb_exp_seq;
     uint64_t last_fb_poll_ms;
 #endif
 #if ZVP_FEAT_FILM_BRACKET
@@ -507,6 +510,7 @@ typedef struct zvp_runtime {
     uint32_t lut_last_nonzero_sel;
     uint64_t lut_cfg_dirty_ms;
     bool     lut_resume_pending;
+    volatile bool lut_rearm_pending;
     uint8_t  lut_resume_retry_left;
     uint64_t last_lut_probe_ms;
     uint64_t last_lut_restore_ms;
@@ -548,6 +552,8 @@ typedef struct zvp_runtime {
     volatile bool     power_off_seen;
     volatile uint32_t power_resume_seq;
     volatile uint64_t power_resume_ms;
+    /* 休眠/息屏唤醒静默窗口截止时刻：窗口内暂缓 viewUnified2 预览与快门音热重构等原生调用 (Issue #152) */
+    uint64_t wake_quiet_until_ms;
     uint32_t handled_power_resume_seq;
     uint32_t handled_audio_resume_seq;
     bool     sound_resume_armed;
