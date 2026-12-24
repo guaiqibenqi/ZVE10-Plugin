@@ -245,7 +245,7 @@ static void set_menu_hotkey(zvp_remap_key_t key, bool is_long)
     zvp_logf("[keymap] menu_hotkey key=%d long=%u", (int)key, is_long ? 1u : 0u);
 }
 
-/* 动作列表：原厂默认 / 禁用 / 支持的原厂功能 / 插件功能（跳过需要独立手势的模式拨盘） */
+/* 动作列表：原厂默认 / 禁用 / 支持的原厂功能 / 全部插件功能（含虚拟模式转盘） */
 static void build_action_list(void)
 {
     s_km.act_cnt = 0;
@@ -257,7 +257,6 @@ static void build_action_list(void)
         }
     }
     for (int i = 0; i < (int)ZVP_RPF_COUNT && s_km.act_cnt < KM_ACTION_MAX; ++i) {
-        if (i == (int)ZVP_RPF_MODE_DIAL) continue;
         s_km.act_values[s_km.act_cnt++] = zvp_ract_plugin((zvp_remap_plugin_func_t)i);
     }
 }

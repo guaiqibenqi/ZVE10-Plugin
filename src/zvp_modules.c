@@ -1237,6 +1237,7 @@ static int mod_input_reset_factory(zvp_runtime_t *rt)
     memset(rt->input.combo_key_aux_down, 0, sizeof(rt->input.combo_key_aux_down));
     rt->input.combo_drop_fn_defer = false;
     rt->input.remap_replay_use_current = false;
+    __atomic_store_n(&rt->input.mode_dial_open_request, false, __ATOMIC_RELEASE);
 #if ZVP_FEAT_PALETTE
     zvp_input_set_fn_long_mode(&rt->input, ZVP_FN_LONG_PALETTE);
 #else

@@ -500,6 +500,7 @@ typedef struct zvp_input_state {
     bool                  combo_key_fired[ZVP_COMBO_COUNT];
     bool                  combo_key_main_down[ZVP_COMBO_COUNT];
     bool                  combo_key_aux_down[ZVP_COMBO_COUNT];
+    bool                  mode_dial_open_request;    /* 组合键动作=虚拟模式转盘：请求 UI 线程呼出拨盘 */
 } zvp_input_state_t;
 
 void zvp_input_init(zvp_input_state_t *st, uint32_t c1_keycode);

@@ -35,6 +35,7 @@ void zvp_input_init(zvp_input_state_t *st, uint32_t c1_keycode)
     st->playback_active = false;
     st->zoom_w_is_down = false;
     st->zoom_t_is_down = false;
+    st->mode_dial_open_request = false;
     zvp_key_remap_reset(&st->remap_cfg);
 }
 
@@ -1230,6 +1231,11 @@ static bool process_fn_combo_key(zvp_input_state_t *st, uint32_t keycode,
     st->combo_drop_fn_defer = true;
 
     uint32_t out = rr.act_mask | ZVP_ACT_CONSUME_SYS;
+    if (rr.act_mask & (ZVP_ACT_MODE_DIAL_W | ZVP_ACT_MODE_DIAL_T)) {
+        /* 组合键动作选「虚拟模式转盘」：按下即请求呼出拨盘，不走需持续按压的拨杆 rocker 语义 */
+        __atomic_store_n(&st->mode_dial_open_request, true, __ATOMIC_RELEASE);
+        out = ZVP_ACT_CONSUME_SYS;
+    }
     if (rr.act_mask & ZVP_ACT_TOGGLE_MENU) {
         out = (out & ~(uint32_t)ZVP_ACT_TOGGLE_MENU) | remap_toggle_menu_act(st);
     }

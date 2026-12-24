@@ -2676,6 +2676,12 @@ static void runtime_on_animate_at(uint64_t now)
         flip_pending = true;
     }
 
+#if ZVP_FEAT_ZOOM_LEVER
+    if (__atomic_exchange_n(&g_rt.input.mode_dial_open_request, false, __ATOMIC_ACQ_REL)) {
+        (void)zvp_mode_dial_queue_push(&g_rt.mode_dial_events, ZVP_DIAL_EV_OPEN_WHEEL, now);
+        had_key_nav = true;
+    }
+#endif
     uint32_t tick_act = zvp_input_tick(&g_rt.input, now);
     if (tick_act != ZVP_ACT_NONE) {
         had_key_nav = true;

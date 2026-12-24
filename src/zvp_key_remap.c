@@ -567,7 +567,7 @@ const char *zvp_plugin_func_label(zvp_remap_plugin_func_t func, int lang)
     case ZVP_RPF_SAFETY_SHUTTER:    return pick_lang(lang,"安全快门","Safety shutter","Shutter an toàn","セーフティシャッター","ชัตเตอร์ปลอดภัย","Rana Aman");
     case ZVP_RPF_POSE_GUIDE:        return pick_lang(lang,"姿势引导","Pose guide","Hướng dẫn tạo dáng","ポーズガイド","ไกด์ท่าโพส","Panduan Pose");
     case ZVP_RPF_TOGGLE_POSE_GUIDE: return pick_lang(lang,"开关姿势引导","Toggle pose","Bật/tắt pose","ポーズ切替","สลับไกด์ท่า","Alih Pose");
-    case ZVP_RPF_MODE_DIAL:         return pick_lang(lang,"模式拨盘","Mode dial","Chế độ","モードダイヤル","หมุนโหมด","Dial Mode");
+    case ZVP_RPF_MODE_DIAL:         return pick_lang(lang,"虚拟模式转盘","Virtual Mode Dial","Vòng xoay chế độ ảo","仮想モードダイヤル","แป้นหมุนโหมดเสมือน","Dial Mode Virtual");
     case ZVP_RPF_CLOSE_MENU:        return pick_lang(lang,"关闭菜单","Close menu","Đóng menu","メニュー閉じる","ปิดเมนู","Tutup Menu");
     default:                        return "?";
     }
