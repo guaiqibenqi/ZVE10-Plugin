@@ -14,7 +14,6 @@ typedef enum {
     ZVP_CTRL_ROW_ZOOM_W = 0,
     ZVP_CTRL_ROW_ZOOM_T,
     ZVP_CTRL_ROW_DIAL_DIR,
-    ZVP_CTRL_ROW_DIAL_CENTER,
     ZVP_CTRL_ROW_SKIP_SQ,
 } zvp_ctrl_row_kind_t;
 
@@ -97,7 +96,6 @@ static const char *zoom_func_ui_label(zvp_zoom_func_t func)
     return zvp_zoom_func_label(func, ZVP_TR(ZVP_LABEL_ZH, ZVP_LABEL_EN, ZVP_LABEL_VI, ZVP_LABEL_JA, ZVP_LABEL_TH, ZVP_LABEL_ID, ZVP_LABEL_TW));
 }
 
-static void toggle_dial_option(zvp_runtime_t *rt, int which);
 
 static void ctrl_enter_picker(zvp_ui_t *ui, uint8_t target)
 {
@@ -206,16 +204,10 @@ static void trigger_native_touch_toggle(zvp_runtime_t *rt, const char *src)
 #endif
 
 #if ZVP_FEAT_ZOOM_LEVER
-static void toggle_dial_option(zvp_runtime_t *rt, int which)
+static void toggle_dial_reverse(zvp_runtime_t *rt)
 {
     if (!rt) return;
-    if (which == 0) {
-        rt->input.dial_reverse = !rt->input.dial_reverse;
-    } else if (rt->input.dial_center_enabled || zvp_bridge_center_replay_available()) {
-        rt->input.dial_center_enabled = !rt->input.dial_center_enabled;
-    } else {
-        return;
-    }
+    rt->input.dial_reverse = !rt->input.dial_reverse;
     zvp_runtime_save_prefs();
     zvp_ui_refresh(&rt->ui);
 }
@@ -234,10 +226,7 @@ static void trigger_row_kind(zvp_ui_t *ui, zvp_runtime_t *rt, zvp_ctrl_row_kind_
         ctrl_enter_picker(ui, 1u);
         break;
     case ZVP_CTRL_ROW_DIAL_DIR:
-        toggle_dial_option(rt, 0);
-        break;
-    case ZVP_CTRL_ROW_DIAL_CENTER:
-        toggle_dial_option(rt, 1);
+        toggle_dial_reverse(rt);
         break;
 #endif
     case ZVP_CTRL_ROW_SKIP_SQ:
@@ -359,7 +348,7 @@ static void control_build(zvp_ui_t *ui, lv_obj_t *page)
     lv_obj_set_style_pad_all(s_ctrl.home_box, 0, 0);
     lv_obj_clear_flag(s_ctrl.home_box, LV_OBJ_FLAG_SCROLLABLE);
 
-    const int expected_rows = (ZVP_FEAT_ZOOM_LEVER ? 4 : 0) + 1;
+    const int expected_rows = (ZVP_FEAT_ZOOM_LEVER ? 3 : 0) + 1;
     const int expected_bots = (ZVP_FEAT_LUT ? 1 : 0) +
                               (ZVP_FEAT_POSE_GUIDE ? 1 : 0) +
                               (ZVP_FEAT_NATIVE_TOUCH ? 1 : 0);
@@ -379,8 +368,6 @@ static void control_build(zvp_ui_t *ui, lv_obj_t *page)
 #endif
 #if ZVP_FEAT_ZOOM_LEVER
     add_ctrl_row(ZVP_CTRL_ROW_DIAL_DIR, ZVP_TR("拨盘转向", "Dial Direction", "Chiều xoay", "ダイヤル回転方向", "ทิศทางวงแหวน", "Arah Dial", "撥盤轉向"),
-                 row_y0 + s_ctrl.row_cnt * row_step, row_h, row_ty);
-    add_ctrl_row(ZVP_CTRL_ROW_DIAL_CENTER, ZVP_TR("长按中央键", "Hold Center", "Giữ nút giữa", "中央ボタン長押し", "กดปุ่มกลางค้าง", "Tahan Tengah", "長按中央鍵"),
                  row_y0 + s_ctrl.row_cnt * row_step, row_h, row_ty);
 #endif
     add_ctrl_row(ZVP_CTRL_ROW_SKIP_SQ, ZVP_TR("模式键跳过 S&Q", "Skip S&Q Mode", "Bỏ qua S&Q", "モード切替でS&Qスキップ", "ข้ามโหมด S&Q", "Lewati Mode S&Q", "模式鍵跳過 S&Q"),
@@ -601,22 +588,6 @@ static void control_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
                                             : ZVP_TR("W 左转 / T 右转", "W left / T right", "W trái / T phải", "W 左 / T 右", "W ซ้าย / T ขวา", "W kiri / T kanan", "W 左轉 / T 右轉"));
             lv_obj_set_style_text_color(lv, ZVP_COLOR_WHITE, 0);
             break;
-        case ZVP_CTRL_ROW_DIAL_CENTER: {
-            bool center_supported = zvp_bridge_center_replay_available();
-            zvp_ui_set_label_if_changed(lv,
-                                        !center_supported
-                                            ? ZVP_TR("不可用", "Unavailable", "Không có", "利用不可", "ไม่พร้อมใช้", "Tak tersedia", "不可用")
-                                            : rt->input.dial_center_enabled
-                                                  ? zoom_func_ui_label(ZVP_ZOOM_FUNC_MODE_DIAL)
-                                                  : ZVP_TR("原厂功能", "Camera default", "Mặc định", "カメラ標準", "ค่าเดิมกล้อง", "Bawaan kamera", "原廠功能"));
-            lv_obj_set_style_text_color(lv,
-                                        !center_supported ? ZVP_COLOR_TEXT_SUB
-                                                          : rt->input.dial_center_enabled
-                                                                ? ZVP_COLOR_FOCUS_AMBER
-                                                                : ZVP_COLOR_WHITE,
-                                        0);
-            break;
-        }
 #endif
         case ZVP_CTRL_ROW_SKIP_SQ:
             zvp_ui_set_label_if_changed(lv,

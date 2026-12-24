@@ -799,8 +799,9 @@ void zvp_runtime_save_prefs(void)
     cfg.zoom_t_func = (uint8_t)g_rt.input.zoom_t_func;
     /* v8 kept these bytes zero. A tag also rejects stale reserved bytes. */
     cfg.zoom_reserved[0] = 0xd5u;
-    cfg.zoom_reserved[1] = (g_rt.input.dial_reverse ? 1u : 0u) |
-                           (g_rt.input.dial_center_enabled ? 2u : 0u);
+    /* bit1（长按中央键开模式拨盘）已废弃：中央键长按统一由「自定义按键」页配置，
+     * 不再持久化旧开关，避免旧配置继续抢占中央键。 */
+    cfg.zoom_reserved[1] = (g_rt.input.dial_reverse ? 1u : 0u);
     cfg.zoom_bk_saved = 0u;
     memset(cfg.zoom_bk_orig, 0, sizeof(cfg.zoom_bk_orig));
     cfg.zoom_bk_reserved[0] = 0u;
@@ -1147,9 +1148,11 @@ static void runtime_step_mode_dial(uint64_t now, bool *io_render_now)
     zvp_input_state_t *in = &g_rt.input;
     bool rocker = (in->zoom_w_func == ZVP_ZOOM_FUNC_MODE_DIAL ||
                    in->zoom_t_func == ZVP_ZOOM_FUNC_MODE_DIAL);
-    bool center = in->dial_center_enabled && zvp_bridge_center_replay_available();
-    bool enabled = rocker || center;
-    if (!center && __atomic_load_n(&in->dial_center_ready, __ATOMIC_ACQUIRE))
+    /* 中央键长按已统一交给「自定义按键」页：只要任意按键/组合键映射了模式拨盘，
+     * 就保持拨盘状态轮询；旧的 dial_center_ready 中央键深度机制不再启用。 */
+    bool keymap_dial = zvp_key_remap_uses_mode_dial(&in->remap_cfg);
+    bool enabled = rocker || keymap_dial;
+    if (__atomic_load_n(&in->dial_center_ready, __ATOMIC_ACQUIRE))
         zvp_input_set_center_ready(in, false);
     /* 确认后拨盘立即收起，写入与读回在后台继续，期间也要每帧推进 */
     bool busy = in->mode_dial_visible || g_rt.mode_dial.dial.phase != ZVP_DIAL_HIDDEN ||
@@ -1202,18 +1205,14 @@ static void runtime_step_mode_dial(uint64_t now, bool *io_render_now)
     bool was_visible = in->mode_dial_visible;
     bool was_ready = in->mode_dial_ready;
     zvp_mode_dial_step_result_t res;
-    if (!env.standby || env.category != g_rt.mode_dial.env.category ||
-        in->mode_dial_w.down || in->mode_dial_t.down || was_visible)
+    if (__atomic_load_n(&in->dial_center_ready, __ATOMIC_ACQUIRE))
         zvp_input_set_center_ready(in, false);
-    if (zvp_input_center_tick(in, now))
-        (void)zvp_mode_dial_queue_push(&g_rt.mode_dial_events, ZVP_DIAL_EV_OPEN_WHEEL, now);
     zvp_mode_dial_driver_step(&g_rt.mode_dial, &env, &g_rt.mode_dial_events, now, &res);
     const zvp_mode_dial_phase_t phase = g_rt.mode_dial.dial.phase;
     zvp_input_set_mode_dial_ready(in, rocker && res.ready);
     /* 后台写入期间保留中央键和 MENU，防止打断曝光与 PP 的连续写入。
      * 确认完成后即可再次长按打开。 */
-    zvp_input_set_center_ready(in, center && res.ready && !res.visible &&
-                               (phase == ZVP_DIAL_HIDDEN || phase == ZVP_DIAL_CONFIRMED));
+    zvp_input_set_center_ready(in, false);
     /* Both physical dials belong to a center-key session: the rear wheel turns
      * the disc, the top dial the PP strip. Once W/T takes over, both return to
      * the stock functions and the strip keeps the PP already chosen. After the
@@ -1492,8 +1491,8 @@ static void load_prefs_and_apply(void)
         if (cfg.version >= ZVP_PREFS_VERSION_V13 && cfg.zoom_reserved[0] == 0xd5u &&
             cfg.zoom_reserved[1] <= 3u) {
             g_rt.input.dial_reverse = (cfg.zoom_reserved[1] & 1u) != 0;
-            g_rt.input.dial_center_enabled = (cfg.zoom_reserved[1] & 2u) != 0;
         }
+        g_rt.input.dial_center_enabled = false; /* 旧开关废弃：长按中央键见自定义按键页 */
         zvp_input_set_zoom_map(&g_rt.input, wf, tf);
     }
 #endif
@@ -2680,6 +2679,12 @@ static void runtime_on_animate_at(uint64_t now)
     uint32_t tick_act = zvp_input_tick(&g_rt.input, now);
     if (tick_act != ZVP_ACT_NONE) {
         had_key_nav = true;
+#if ZVP_FEAT_ZOOM_LEVER
+        if (tick_act & (ZVP_ACT_MODE_DIAL_W | ZVP_ACT_MODE_DIAL_T)) {
+            /* 自定义按键长按选择「模式拨盘」：跨过阈值即呼出虚拟模式拨盘 */
+            (void)zvp_mode_dial_queue_push(&g_rt.mode_dial_events, ZVP_DIAL_EV_OPEN_WHEEL, now);
+        }
+#endif
         zvp_runtime_handle_action_mask(tick_act);
     }
 
@@ -3228,6 +3233,18 @@ static void enqueue_action_mask(uint32_t act)
         g_rt.q_tail = next;
     }
 }
+
+#if ZVP_FEAT_ZOOM_LEVER
+/* 输入线程（createEvent 直达路径）触发自定义按键动作时的入队：
+ * 模式拨盘位走独立带时间戳队列，其余插件动作走通用动作队列（由 UI 线程消费）。 */
+static void enqueue_center_remap_actions(uint32_t act, uint64_t now_ms)
+{
+    if (act & (ZVP_ACT_MODE_DIAL_W | ZVP_ACT_MODE_DIAL_T)) {
+        (void)zvp_mode_dial_queue_push(&g_rt.mode_dial_events, ZVP_DIAL_EV_OPEN_WHEEL, now_ms);
+    }
+    enqueue_action_mask(act);
+}
+#endif
 
 static void enqueue_touch_sample(int16_t raw_x, int16_t raw_y, int16_t x, int16_t y, bool pressed)
 {
@@ -4310,28 +4327,80 @@ void *_ZN12InputService11createEventEmh(void *self, unsigned long ev_id, unsigne
     uint32_t event = (uint32_t)ev_id;
     uint32_t base = event & 0xfffffff0u;
 #if ZVP_FEAT_ZOOM_LEVER
+    /* 轮盘中央 OK 键只走 createEvent 直达路径（不经过 callback/snd 分发），
+     * 因此「自定义按键」页的中央键长按/禁用/原厂功能重放必须在此接管：
+     *  - 按下：交通用按键状态机暂扣（吞掉原厂事件），记录输入线程 tid；
+     *  - 松手未达阈值：回放一次原厂中央键短按（emit_key + 原 release）；
+     *  - 松手/阈值：插件动作由 tick 或此处触发，原厂功能经 callback_convert 注入。
+     * 未配置中央键自定义时原样放行，保持原厂行为。 */
     if (g_rt.plugin_active && base == ZVP_KEY_ENTER && flag == 4u) {
         if (__atomic_load_n(&replay_tid, __ATOMIC_ACQUIRE) == tid)
             return real_fn ? real_fn(self, ev_id, flag) : NULL;
         uint64_t now = zvp_monotonic_ms();
-        zvp_center_action_t action = zvp_input_center_event(&g_rt.input, event, now);
-        if (action == ZVP_CENTER_OPEN) {
-            (void)zvp_mode_dial_queue_push(&g_rt.mode_dial_events, ZVP_DIAL_EV_OPEN_WHEEL, now);
+        bool is_press = (event == ZVP_EV_ENTER_PRESS);
+        bool is_release = (event == ZVP_EV_ENTER_RELEASE);
+        bool is_repeat = (event == (ZVP_KEY_ENTER | 4u));
+        if (is_press) {
+            if (__atomic_load_n(&center_press_tid, __ATOMIC_ACQUIRE) == tid &&
+                g_rt.input.remap_state.down[ZVP_RK_OK]) {
+                return NULL; /* 重复按下包：维持暂扣 */
+            }
+            zvp_remap_key_t rk_chk;
+            bool ok_ctx = zvp_key_remap_key_from_keycode(ZVP_KEY_ENTER, &rk_chk) &&
+                          rk_chk == ZVP_RK_OK &&
+                          zvp_key_remap_has_custom_any(&g_rt.input.remap_cfg, ZVP_RK_OK) &&
+                          !g_rt.input.menu_visible && !g_rt.input.lut_drawer_open &&
+                          !g_rt.input.native_ui_open && !g_rt.input.playback_active &&
+                          !g_rt.input.pose_active && !g_rt.input.mode_dial_visible &&
+                          !g_rt.input.mode_dial_applying &&
+                          zvp_bridge_center_replay_available();
+            if (ok_ctx) {
+                uint32_t kact = zvp_input_process_key(&g_rt.input, ZVP_KEY_ENTER, true, now);
+                g_rt.input.remap_replay_keycode = 0u;
+                g_rt.input.remap_defer_press = false;
+                g_rt.input.remap_replay_use_current = false;
+                g_rt.input.combo_drop_fn_defer = false;
+                if (kact & ZVP_ACT_CONSUME_SYS) {
+                    __atomic_store_n(&center_press_tid, tid, __ATOMIC_RELEASE);
+                    return NULL;
+                }
+            }
+        } else if (is_repeat) {
+            if (__atomic_load_n(&center_press_tid, __ATOMIC_ACQUIRE) == tid &&
+                g_rt.input.remap_state.down[ZVP_RK_OK]) {
+                return NULL;
+            }
+        } else if (is_release &&
+                   __atomic_load_n(&center_press_tid, __ATOMIC_ACQUIRE) == tid) {
+            uint32_t kact = zvp_input_process_key(&g_rt.input, ZVP_KEY_ENTER, false, now);
+            uint32_t rkc = g_rt.input.remap_replay_keycode;
+            g_rt.input.remap_replay_keycode = 0u;
+            g_rt.input.remap_defer_press = false;
+            g_rt.input.remap_replay_use_current = false;
+            g_rt.input.combo_drop_fn_defer = false;
+            __atomic_store_n(&center_press_tid, 0L, __ATOMIC_RELEASE);
+            if (!(kact & ZVP_ACT_CONSUME_SYS)) {
+                /* 上下文已变化导致状态机未接管：清理按下态，避免残留卡住下次按压 */
+                g_rt.input.remap_state.down[ZVP_RK_OK] = false;
+                g_rt.input.remap_state.long_fired[ZVP_RK_OK] = false;
+            }
+            if (rkc == ZVP_KEY_ENTER) {
+                /* 短按（或未达长按阈值）：回放原厂中央键按下，再让原 release 进原厂 */
+                if (!self) return NULL;
+                __atomic_store_n(&replay_tid, tid, __ATOMIC_RELEASE);
+                zvp_bridge_replay_center_press();
+                __atomic_store_n(&replay_tid, 0L, __ATOMIC_RELEASE);
+                return real_fn ? real_fn(self, ev_id, flag) : NULL;
+            }
+            if (rkc != 0u) {
+                /* 长按原厂功能：经原厂 callback_convert 注入目标键码（与其它键重放同路径） */
+                uint32_t base_kc = rkc & ~0xFu;
+                zvp_logf("[keymap] center replay stock kc=0x%08x", (unsigned)base_kc);
+                (void)zvp_runtime_inject_input_event(base_kc | 2u);
+                (void)zvp_runtime_inject_input_event(base_kc | 1u);
+            }
+            enqueue_center_remap_actions(kact, now);
             return NULL;
-        }
-        if (action == ZVP_CENTER_CONSUME) {
-            if (event == ZVP_EV_ENTER_PRESS && zvp_input_center_pending(&g_rt.input))
-                __atomic_store_n(&center_press_tid, tid, __ATOMIC_RELEASE);
-            return NULL;
-        }
-        if (action == ZVP_CENTER_REPLAY) {
-            /* The native input filter is thread-affine. A synthetic event
-             * without a real service object must never enter that filter. */
-            if (!self || tid != __atomic_load_n(&center_press_tid, __ATOMIC_ACQUIRE)) return NULL;
-            __atomic_store_n(&replay_tid, tid, __ATOMIC_RELEASE);
-            zvp_bridge_replay_center_press();
-            __atomic_store_n(&replay_tid, 0L, __ATOMIC_RELEASE);
-            return real_fn ? real_fn(self, ev_id, flag) : NULL;
         }
     }
     if (g_rt.plugin_active && zvp_input_owns_wheel(&g_rt.input, base)) {

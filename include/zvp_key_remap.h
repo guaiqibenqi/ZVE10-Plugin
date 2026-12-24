@@ -217,6 +217,8 @@ bool     zvp_ract_stock_vslot_fids(zvp_remap_stock_func_t func,
                                    uint8_t *still_fid, uint8_t *movie_fid);
 /* 插件功能 -> act_mask；其余返回 0 */
 uint32_t zvp_ract_plugin_mask(uint16_t act);
+/* 配置中任意按键长按或组合键动作是否映射到「虚拟模式拨盘」（用于开启拨盘状态轮询） */
+bool     zvp_key_remap_uses_mode_dial(const zvp_key_remap_cfg_t *cfg);
 
 /* 动作的可读名称（用于菜单），多语言 */
 const char *zvp_ract_label(uint16_t act, int lang);

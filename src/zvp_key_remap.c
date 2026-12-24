@@ -317,6 +317,19 @@ uint32_t zvp_ract_plugin_mask(uint16_t act)
     }
 }
 
+bool zvp_key_remap_uses_mode_dial(const zvp_key_remap_cfg_t *cfg)
+{
+    if (!cfg) return false;
+    const uint16_t want = zvp_ract_plugin(ZVP_RPF_MODE_DIAL);
+    for (int i = 0; i < (int)ZVP_RK_COUNT; ++i) {
+        if (cfg->keys[i].short_act == want || cfg->keys[i].long_act == want) return true;
+    }
+    for (int i = 0; i < (int)ZVP_COMBO_COUNT; ++i) {
+        if (cfg->combo_acts[i] == want) return true;
+    }
+    return false;
+}
+
 bool zvp_key_remap_has_custom_any(const zvp_key_remap_cfg_t *cfg, zvp_remap_key_t key)
 {
     if (!cfg || (int)key < 0 || (int)key >= (int)ZVP_RK_COUNT) return false;
