@@ -85,8 +85,8 @@ Open **Image -> Video Sampling & Bitrate** to switch readout and encoding pipeli
 
 | Mode | Required Camera Movie Mode | Highlights & Options | Playback Note |
 | :--- | :--- | :--- | :--- |
-| **4.9K Oversampling** | **XAVC S 4K 30p (29.97p)** | Non-binned 4.9K readout encoded as **1080p `8/10-bit 4:2:2` (`100/150/200M`)** or **4K `8-bit 4:2:0` (`150M`)** | `4:2:2` requires PC playback |
-| **Full-FOV Binning 1080p** (Mode 10 `3×3` Binning) | **XAVC S HD 24p / 25p / 30p** | 12-bit hardware `3×3` pixel binning retaining **`1.00×` full APS-C 16:9 FOV** with **significantly lower rolling shutter**; supports `8-bit 4:2:0` (`100/150/200M`) and `8/10-bit 4:2:2` (`50/100/150/200M`) | `8-bit 4:2:0` plays back in camera; `4:2:2` requires PC playback |
+| **4.9K Oversampling** | **XAVC S 4K 30p (29.97p)** | Non-binned 4.9K readout encoded as **1080p `8/10-bit 4:2:2` (`100/150/200M`)** or **4K `8-bit 4:2:0` (`150M`)** | `4:2:2` requires PC playback; `10-bit` stores 8-bit content in a 10-bit container |
+| **Full-FOV Binning 1080p** (Mode 10 `3×3` Binning) | **XAVC S HD 24p / 25p / 30p** | 12-bit hardware `3×3` pixel binning retaining **`1.00×` full APS-C 16:9 FOV** with **significantly lower rolling shutter**; supports `8-bit 4:2:0` (`100/150/200M`) and `8/10-bit 4:2:2` (`50/100/150/200M`) | `8-bit 4:2:0` plays back in camera; `4:2:2` requires PC playback; `10-bit` stores 8-bit content in a 10-bit container |
 
 > [!IMPORTANT]
 > Automatic movie-spec sync (`movie_sync`) only writes Backup keys on NTSC cameras, and persists the original movie Backup keys to `/setting/zvp/movie_snap.bin` before writing. PAL cameras are refused (`PAL: set spec manually`); select 4K 25p / HD 25p in the camera menu instead. If a power loss/battery pull left un-restored movie Backup values, the next boot, no-SD-card boot, Safety Reset, or `ZVP_UNINSTALL` boot restores them automatically; if the plugin is already uninstalled, use **Setup -> Setting Reset -> Camera Settings Reset** in camera.

@@ -4,7 +4,7 @@
 
 Tanpa merusak sistem bawaan · Menu transparan minimalis · Bisa kembali ke bawaan kapan saja
 
-[English](README.en.md) · [简体中文](README.md) · [Tiếng Việt](README.vi.md) · [日本語](README.ja.md) · [ภาษาไทย](README.th.md) · **Bahasa Indonesia**
+[English](README.en.md) · [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [Tiếng Việt](README.vi.md) · [日本語](README.ja.md) · [ภาษาไทย](README.th.md) · **Bahasa Indonesia**
 
 ---
 
@@ -19,7 +19,8 @@ Tanpa merusak sistem bawaan · Menu transparan minimalis · Bisa kembali ke bawa
 | **Layar** | **Panduan Pose Potret** | ✅ | Overlay garis bersih tanpa bilah melayang (tengah 16:9, sentuh/rana tembus penuh), sub-halaman C1 dengan paket `.zppose`, galeri `2×3`, 5 sudut, cermin, rotasi gravitasi otomatis, ganti pose via tuas W/T & pudar 15% saat atur parameter |
 | **Layar** | **Kalibrasi LCD / Masker Rasio** | ✅ | Kalibrasi layar LCD belakang saja (tidak mengubah file foto/video); 12 preset rasio & garis sepertiga |
 | **Layar** | **LUT Monitor / Palet Warna / Kotak AF** | ✅ | Konversi LUT Log/HLG, tahan `Fn` untuk palet warna/WB 2D langsung ke hasil, dan kotak fokus saat putar ulang foto tunggal |
-| **Foto** | **4.9K Oversampling & Full-FOV Binning** | ✅ | 4.9K oversampling (1080p `8/10-bit 4:2:2`, 4K 150M) dan binning penuh `3×3` 1080p di RAM saja |
+| **Foto** | **4.9K Oversampling & Full-FOV Binning** | ✅ | 4.9K oversampling (1080p `8/10-bit 4:2:2`, 4K 150M) dan binning penuh `3×3` 1080p di RAM saja (Catatan: mode `10-bit` saat ini adalah **kontainer 10-bit berisi konten 8-bit**, dengan hasil gradasi warna nyata di antara `8-bit` dan `10-bit` murni) |
+| **Foto** | **Rekam RAW Eksternal (HD 30P `cRAW` · USB)** | 🧪 | Di dalam kartu **Gambar** (default `ZVP_FEAT_CRAW=OFF`); merekam `2016×1134` ARW2 `cRAW` perangkat keras (`1.0 B/px`, bayangan mendekati **12-bit**, rentang efektif ~**11-bit**), **khusus USB PC Remote (tanpa SD card)**, sinkron otomatis ke `XAVC HD 30P` dengan **peringatan mode non-video**; dilengkapi aplikasi **`ZVP-Tool.exe`** (GUI tanpa konsol, sakelar CN/EN langsung, status handshake, kontrol mulai/henti dari PC multi-klip, simpan folder keluaran, ekspor CinemaDNG + `.WAV` dengan bilah progres, awalan `ZVP_USB_*`); `SSD Rec` & `4.9K 30` masih dinonaktifkan (WIP) |
 | **Foto** | **Rana Aman (Safety Shutter)** | ✅ | Batas bawah kecepatan rana foto otomatis berdasarkan panjang fokal ekuivalen (terisolasi dari mode video) |
 | **Foto** | **Kunci Rekam (AWB/AE)** | ✅ | 4 mode (`Mati / AWB / AE / AWB+AE`), otomatis mengunci saat rekam & melepas saat berhenti, indikator `AWB-L` kanan atas & kunci manual lewat tuas zoom |
 | **Alat** | **Bracket Fokus / Film & Eksposur Ganda** | ✅ | Bracket fokus otomatis, bracket simulasi film 2/3 foto, dan eksposur ganda di kamera dengan pratinjau bayangan |
@@ -77,7 +78,7 @@ Unduh biner resmi **`full`** atau **`lite`** bahasa Indonesia (`libzve10plugin-f
 
 - **[Panduan Pengguna (English)](docs/user-guide.en.md)** · [中文](docs/user-guide.md)
 - **[Panduan Pengembang (English)](docs/developer-guide.en.md)** · [中文](docs/developer-guide.md)
-- **[DESIGN.md](DESIGN.md)** · **[Virtual Mode Dial](docs/virtual-mode-dial.md)**
+- **[DESIGN.md](DESIGN.md)** · **[Virtual Mode Dial](docs/virtual-mode-dial.md)** · **[USB ExtRec Architecture](docs/zve10_usb_rec_architecture.md)**
 
 ---
 

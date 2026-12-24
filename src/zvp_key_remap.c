@@ -507,6 +507,7 @@ static const char *pick_lang(int lang, const char *zh, const char *en,
     case 3: return ja;
     case 4: return th;
     case 5: return id;
+    case 6: return zh; /* TW 动态标签暂回落简体中文 */
     case 1:
     default: return zh;
     }

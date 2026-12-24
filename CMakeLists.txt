@@ -12,6 +12,7 @@ option(ZVP_LANG_VI "Build the Vietnamese UI" OFF)
 option(ZVP_LANG_JA "Build the Japanese UI" OFF)
 option(ZVP_LANG_TH "Build the Thai UI" OFF)
 option(ZVP_LANG_ID "Build the Indonesian UI" OFF)
+option(ZVP_LANG_TW "Build the Traditional Chinese UI" OFF)
 option(ZVP_ENABLE_CAPTURE_PROBE "启用静态拍照逆向测绘探针 LD_PRELOAD 钩子" OFF)
 option(ZVP_ENABLE_RAW14_PATCH "启用 RAW 位深运行期补丁（机械/静音 × 单拍/连拍/包围，仅修改 av-cam RAM）" ON)
 option(ZVP_ENABLE_AWB_PATCH "启用白平衡优化运行期补丁（AWB 氛围/白色优先参数，仅修改 av-cam RAM）" ON)
@@ -49,9 +50,11 @@ option(ZVP_FEAT_FILE_SHARE "启用无线文件共享模块 (HTTP 扫码相册 / 
 option(ZVP_FEAT_VIDEO_META "启用录像元数据 Sidecar JSON 输出 (依赖 ZVP_FEAT_ZOOM_LEVER)" ON)
 option(ZVP_FEAT_FILTER_LOG "启用拍照滤镜记录模块 (记录 DSC 文件名与滤镜映射)" ON)
 option(ZVP_FEAT_REC_LOCK "启用录像自动锁定 AWB/AE 与手动 AWB 锁定模块" ON)
+option(ZVP_FEAT_CRAW "启用 2K/HD 30P 硬件 cRAW 与 USB 外录模块" OFF)
+option(ZVP_FEAT_WIFI_SHELL "启用 Wi-Fi Debug Shell 无线调试服务 (TCP 9023)" OFF)
 
 set(ZVP_LANG_COUNT 0)
-foreach(_l IN ITEMS ZVP_LANG_EN ZVP_LANG_VI ZVP_LANG_JA ZVP_LANG_TH ZVP_LANG_ID)
+foreach(_l IN ITEMS ZVP_LANG_EN ZVP_LANG_VI ZVP_LANG_JA ZVP_LANG_TH ZVP_LANG_ID ZVP_LANG_TW)
     if(${_l})
         math(EXPR ZVP_LANG_COUNT "${ZVP_LANG_COUNT} + 1")
     endif()
@@ -84,6 +87,8 @@ set(ZVP_ALL_FEATURES
     VIDEO_META
     FILTER_LOG
     REC_LOCK
+    CRAW
+    WIFI_SHELL
 )
 
 if(ZVP_PROFILE_UPPER STREQUAL "LITE")
@@ -299,6 +304,16 @@ endif()
 if(ZVP_EFF_FEAT_REC_LOCK)
     list(APPEND ZVP_LOGIC_SOURCES src/zvp_rec_lock.c)
 endif()
+if(ZVP_EFF_FEAT_CRAW)
+    list(APPEND ZVP_LOGIC_SOURCES
+        src/zvp_craw.c
+        src/zvp_usb_rec.c
+        src/zvp_usb_host_probe.c
+    )
+endif()
+if(ZVP_EFF_FEAT_WIFI_SHELL)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_wifi_shell.c)
+endif()
 if(ZVP_TJPGD_SOURCES)
     list(APPEND ZVP_LOGIC_SOURCES ${ZVP_TJPGD_SOURCES})
 endif()
@@ -389,6 +404,8 @@ if(NOT ZVP_BUILD_HOST_TESTS)
         set(ZVP_FONT_LANG ja)
     elseif(ZVP_LANG_TH)
         set(ZVP_FONT_LANG th)
+    elseif(ZVP_LANG_TW)
+        set(ZVP_FONT_LANG tw)
     elseif(ZVP_LANG_ID OR ZVP_LANG_EN)
         # Bahasa Indonesia uses pure ASCII Latin letters and reuses the compact EN subset font.
         set(ZVP_FONT_LANG en)
@@ -506,6 +523,8 @@ if(NOT ZVP_BUILD_HOST_TESTS)
         target_compile_definitions(zve10plugin PRIVATE ZVP_LANG_TH=1)
     elseif(ZVP_LANG_ID)
         target_compile_definitions(zve10plugin PRIVATE ZVP_LANG_ID=1)
+    elseif(ZVP_LANG_TW)
+        target_compile_definitions(zve10plugin PRIVATE ZVP_LANG_TW=1)
     elseif(ZVP_LANG_EN)
         target_compile_definitions(zve10plugin PRIVATE ZVP_LANG_EN=1)
     endif()
@@ -655,7 +674,7 @@ if(ZVP_BUILD_HOST_TESTS)
     target_link_libraries(test_zvp_logic PRIVATE m pthread)
     add_test(NAME zvp_logic_tests COMMAND test_zvp_logic)
 
-    foreach(lang IN ITEMS en vi ja th id)
+    foreach(lang IN ITEMS en vi ja th id tw)
         string(TOUPPER "${lang}" lang_upper)
         add_executable(test_zvp_${lang}_smoke
             tests/test_zvp_locale_smoke.c

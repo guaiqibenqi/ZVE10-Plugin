@@ -547,7 +547,8 @@ typedef enum {
     ZVP_LABEL_VI = 2,
     ZVP_LABEL_JA = 3,
     ZVP_LABEL_TH = 4,
-    ZVP_LABEL_ID = 5
+    ZVP_LABEL_ID = 5,
+    ZVP_LABEL_TW = 6
 } zvp_label_lang_t;
 
 const char *zvp_zoom_func_label(zvp_zoom_func_t func, zvp_label_lang_t lang);

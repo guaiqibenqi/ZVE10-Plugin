@@ -68,13 +68,13 @@ static zvp_pose_ui_ctx_t s_pose;
 static const char *pose_angle_label(uint8_t ang)
 {
     switch (ang) {
-        case ZVP_POSE_ANGLE_FRONT: return ZVP_TR("正面", "Front", "Trước", "正面", "หน้า", "Depan");
-        case ZVP_POSE_ANGLE_DIAG:  return ZVP_TR("斜侧", "Diag", "Chéo", "斜め", "เฉียง", "Serong");
-        case ZVP_POSE_ANGLE_SIDE:  return ZVP_TR("侧面", "Side", "Ngang", "横顔", "ข้าง", "Samping");
-        case ZVP_POSE_ANGLE_HIGH:  return ZVP_TR("俯视", "High", "Cao", "俯瞰", "มุมสูง", "Atas");
-        case ZVP_POSE_ANGLE_LOW:   return ZVP_TR("仰视", "Low", "Thấp", "あおり", "มุมต่ำ", "Bawah");
-        case ZVP_POSE_ANGLE_BACK:  return ZVP_TR("背面", "Back", "Sau", "背面", "หลัง", "Belakang");
-        default:                   return ZVP_TR("单视角", "1-View", "1 Góc", "単視点", "1 มุม", "1-Sudut");
+        case ZVP_POSE_ANGLE_FRONT: return ZVP_TR("正面", "Front", "Trước", "正面", "หน้า", "Depan", "正面");
+        case ZVP_POSE_ANGLE_DIAG:  return ZVP_TR("斜侧", "Diag", "Chéo", "斜め", "เฉียง", "Serong", "斜側");
+        case ZVP_POSE_ANGLE_SIDE:  return ZVP_TR("侧面", "Side", "Ngang", "横顔", "ข้าง", "Samping", "側面");
+        case ZVP_POSE_ANGLE_HIGH:  return ZVP_TR("俯视", "High", "Cao", "俯瞰", "มุมสูง", "Atas", "俯視");
+        case ZVP_POSE_ANGLE_LOW:   return ZVP_TR("仰视", "Low", "Thấp", "あおり", "มุมต่ำ", "Bawah", "仰視");
+        case ZVP_POSE_ANGLE_BACK:  return ZVP_TR("背面", "Back", "Sau", "背面", "หลัง", "Belakang", "背面");
+        default:                   return ZVP_TR("单视角", "1-View", "1 Góc", "単視点", "1 มุม", "1-Sudut", "單視角");
     }
 }
 
@@ -82,12 +82,12 @@ static void pose_format_source_label(const zvp_pose_ctx_t *p, char *out, size_t 
 {
     if (!out || cap == 0u) return;
     if (!p || p->source_count == 0u || p->active_source >= p->source_count) {
-        snprintf(out, cap, "%s", ZVP_TR("扫描SD", "Scan SD", "Quét SD", "SD読込", "สแกน SD", "Pindai SD"));
+        snprintf(out, cap, "%s", ZVP_TR("扫描SD", "Scan SD", "Quét SD", "SD読込", "สแกน SD", "Pindai SD", "掃描SD"));
         return;
     }
     const zvp_pose_source_t *src = &p->sources[p->active_source];
     if (src->kind == ZVP_POSE_SRC_IMG_DIR) {
-        snprintf(out, cap, "%s", ZVP_TR("SD图库", "SD Imgs", "Ảnh SD", "SD画像", "ภาพ SD", "Img SD"));
+        snprintf(out, cap, "%s", ZVP_TR("SD图库", "SD Imgs", "Ảnh SD", "SD画像", "ภาพ SD", "Img SD", "SD相簿"));
         return;
     }
     char stem[ZVP_POSE_NAME_LEN];
@@ -116,18 +116,18 @@ static const char *pose_rot_mode_label(uint8_t rot_mode)
         case ZVP_POSE_ROT_180:  return "180°";
         case ZVP_POSE_ROT_270:  return "270°";
         case ZVP_POSE_ROT_AUTO:
-        default:                return ZVP_TR("自动(重力)", "Auto", "Tự xoay", "自動", "อัตโนมัติ", "Oto");
+        default:                return ZVP_TR("自动(重力)", "Auto", "Tự xoay", "自動", "อัตโนมัติ", "Oto", "自動(重力)");
     }
 }
 
 static const char *pose_color_label(uint8_t col)
 {
     switch (col) {
-        case ZVP_POSE_COLOR_WHITE: return ZVP_TR("纯白", "White", "Trắng", "純白", "ขาว", "Putih");
-        case ZVP_POSE_COLOR_GREEN: return ZVP_TR("翠绿", "Green", "Lục", "緑", "เขียว", "Hijau");
-        case ZVP_POSE_COLOR_CYAN:  return ZVP_TR("青蓝", "Cyan", "Lam", "シアン", "ฟ้า", "Sian");
+        case ZVP_POSE_COLOR_WHITE: return ZVP_TR("纯白", "White", "Trắng", "純白", "ขาว", "Putih", "純白");
+        case ZVP_POSE_COLOR_GREEN: return ZVP_TR("翠绿", "Green", "Lục", "緑", "เขียว", "Hijau", "翠綠");
+        case ZVP_POSE_COLOR_CYAN:  return ZVP_TR("青蓝", "Cyan", "Lam", "シアン", "ฟ้า", "Sian", "青藍");
         case ZVP_POSE_COLOR_AMBER:
-        default:                   return ZVP_TR("琥珀", "Amber", "Vàng", "アンバー", "อำพัน", "Amber");
+        default:                   return ZVP_TR("琥珀", "Amber", "Vàng", "アンバー", "อำพัน", "Amber", "琥珀");
     }
 }
 
@@ -702,12 +702,12 @@ void zvp_ui_pose_subpage_build(zvp_ui_t *ui, lv_obj_t *page,
     zvp_ui_style_m1_mini_btn(s_pose.btn_back, ZVP_UI_TONE_NEUTRAL);
     lv_obj_add_event_cb(s_pose.btn_back, on_sub_back_clicked, LV_EVENT_CLICKED, NULL);
     lv_obj_t *lbl_bk = zvp_ui_make_label(s_pose.btn_back,
-                                         ZVP_TR("< 返回", "< Back", "< Lùi", "< 戻る", "< กลับ", "< Kembali"),
+                                         ZVP_TR("< 返回", "< Back", "< Lùi", "< 戻る", "< กลับ", "< Kembali", "< 返回"),
                                          &zvp_font_zh18, ZVP_COLOR_WHITE);
     lv_obj_center(lbl_bk);
 
     lv_obj_t *lbl_title = zvp_ui_make_label(s_pose.sub_win,
-                                            ZVP_TR("人像姿势引导", "Pose Guide", "Dáng mẫu", "ポーズガイド", "ไกด์ท่าโพส", "Panduan Pose"),
+                                            ZVP_TR("人像姿势引导", "Pose Guide", "Dáng mẫu", "ポーズガイド", "ไกด์ท่าโพส", "Panduan Pose", "人像姿勢引導"),
                                             &zvp_font_zh20, ZVP_COLOR_WHITE);
     lv_obj_set_pos(lbl_title, 118, 12);
     lv_obj_set_width(lbl_title, 280);
@@ -719,7 +719,7 @@ void zvp_ui_pose_subpage_build(zvp_ui_t *ui, lv_obj_t *page,
     zvp_ui_style_m1_mini_btn(s_pose.btn_toggle, ZVP_UI_TONE_NEUTRAL);
     lv_obj_add_event_cb(s_pose.btn_toggle, on_sub_toggle_clicked, LV_EVENT_CLICKED, NULL);
     s_pose.lbl_toggle = zvp_ui_make_label(s_pose.btn_toggle,
-                                          ZVP_TR("已关闭", "OFF", "Tắt", "切", "ปิด", "OFF"),
+                                          ZVP_TR("已关闭", "OFF", "Tắt", "切", "ปิด", "OFF", "已關閉"),
                                           &zvp_font_zh18, ZVP_COLOR_TEXT_SUB);
     lv_obj_center(s_pose.lbl_toggle);
 
@@ -729,7 +729,7 @@ void zvp_ui_pose_subpage_build(zvp_ui_t *ui, lv_obj_t *page,
     zvp_ui_style_m1_mini_btn(s_pose.btn_shoot, ZVP_UI_TONE_AMBER);
     lv_obj_add_event_cb(s_pose.btn_shoot, on_sub_shoot_clicked, LV_EVENT_CLICKED, NULL);
     s_pose.lbl_shoot = zvp_ui_make_label(s_pose.btn_shoot,
-                                         ZVP_TR("开始拍摄", "Start", "Chụp ngay", "撮影開始", "เริ่มถ่าย", "Mulai"),
+                                         ZVP_TR("开始拍摄", "Start", "Chụp ngay", "撮影開始", "เริ่มถ่าย", "Mulai", "開始拍攝"),
                                          &zvp_font_zh18, ZVP_COLOR_FOCUS_AMBER);
     lv_obj_center(s_pose.lbl_shoot);
 
@@ -737,13 +737,13 @@ void zvp_ui_pose_subpage_build(zvp_ui_t *ui, lv_obj_t *page,
 
     /* 左栏 7 项设置行 (x=16, w=224, y=56..360, h=40, gap=4) */
     const char *k_opt_names[ZVP_POSE_OPT_ROWS] = {
-        ZVP_TR("姿势包",   "Pack",    "Gói",    "パック", "แพ็ก", "Paket"),
-        ZVP_TR("旋转",     "Rotate",  "Xoay",   "回転",   "หมุน", "Putar"),
-        ZVP_TR("配色",     "Color",   "Màu",    "色",     "สี", "Warna"),
-        ZVP_TR("透明度",   "Opacity", "Độ mờ",  "透明度", "ทึบแสง", "Opasitas"),
-        ZVP_TR("左右镜像", "Mirror",  "Gương",  "反転",   "กลับด้าน", "Cermin"),
-        ZVP_TR("拨杆切姿", "W/T",     "Cần WT", "WT切替", "ก้าน WT", "W/T"),
-        ZVP_TR("调参淡出", "Fade",    "Mờ 15%", "薄表示", "จาง 15%", "Pudar"),
+        ZVP_TR("姿势包",   "Pack",    "Gói",    "パック", "แพ็ก", "Paket", "姿勢包"),
+        ZVP_TR("旋转",     "Rotate",  "Xoay",   "回転",   "หมุน", "Putar", "旋轉"),
+        ZVP_TR("配色",     "Color",   "Màu",    "色",     "สี", "Warna", "配色"),
+        ZVP_TR("透明度",   "Opacity", "Độ mờ",  "透明度", "ทึบแสง", "Opasitas", "透明度"),
+        ZVP_TR("左右镜像", "Mirror",  "Gương",  "反転",   "กลับด้าน", "Cermin", "左右映象"),
+        ZVP_TR("拨杆切姿", "W/T",     "Cần WT", "WT切替", "ก้าน WT", "W/T", "撥杆切姿"),
+        ZVP_TR("调参淡出", "Fade",    "Mờ 15%", "薄表示", "จาง 15%", "Pudar", "調參淡出"),
     };
     for (uint32_t i = 0u; i < ZVP_POSE_OPT_ROWS; ++i) {
         lv_obj_t *b = lv_button_create(s_pose.sub_win);
@@ -774,7 +774,7 @@ void zvp_ui_pose_subpage_build(zvp_ui_t *ui, lv_obj_t *page,
     zvp_ui_style_m1_mini_btn(s_pose.btn_tab_poses, ZVP_UI_TONE_AMBER);
     lv_obj_add_event_cb(s_pose.btn_tab_poses, on_sub_tab_poses_clicked, LV_EVENT_CLICKED, NULL);
     s_pose.lbl_tab_poses = zvp_ui_make_label(s_pose.btn_tab_poses,
-                                             ZVP_TR("姿势库", "Poses", "Kho dáng", "ポーズ", "ท่าโพส", "Pose"),
+                                             ZVP_TR("姿势库", "Poses", "Kho dáng", "ポーズ", "ท่าโพส", "Pose", "姿勢庫"),
                                              &zvp_font_zh18, ZVP_COLOR_WHITE);
     lv_obj_center(s_pose.lbl_tab_poses);
 
@@ -784,7 +784,7 @@ void zvp_ui_pose_subpage_build(zvp_ui_t *ui, lv_obj_t *page,
     zvp_ui_style_m1_mini_btn(s_pose.btn_tab_angles, ZVP_UI_TONE_NEUTRAL);
     lv_obj_add_event_cb(s_pose.btn_tab_angles, on_sub_tab_angles_clicked, LV_EVENT_CLICKED, NULL);
     s_pose.lbl_tab_angles = zvp_ui_make_label(s_pose.btn_tab_angles,
-                                              ZVP_TR("本套视角", "Angles", "Các góc", "視点", "มุมกล้อง", "Sudut"),
+                                              ZVP_TR("本套视角", "Angles", "Các góc", "視点", "มุมกล้อง", "Sudut", "本套視角"),
                                               &zvp_font_zh18, ZVP_COLOR_WHITE);
     lv_obj_center(s_pose.lbl_tab_angles);
 
@@ -815,7 +815,7 @@ void zvp_ui_pose_subpage_build(zvp_ui_t *ui, lv_obj_t *page,
                "No pose packs found\nPut .zppose / PNG / JPG in\nSD /ZVP/POSES/",
                "Chưa có gói dáng\nChép .zppose / PNG / JPG vào\nSD /ZVP/POSES/",
                "ポーズパック未検出\n.zppose / PNG / JPG を\nSD /ZVP/POSES/ へ配置",
-               "ไม่พบแพ็กท่าโพส\nวาง .zppose / PNG / JPG ใน\nSD /ZVP/POSES/", "Paket pose tidak ada\nTaruh .zppose / PNG / JPG di\nSD /ZVP/POSES/"),
+               "ไม่พบแพ็กท่าโพส\nวาง .zppose / PNG / JPG ใน\nSD /ZVP/POSES/", "Paket pose tidak ada\nTaruh .zppose / PNG / JPG di\nSD /ZVP/POSES/", "未檢測到姿勢包\n請將 .zppose / PNG / JPG\n放入 SD 卡 /ZVP/POSES/"),
         &zvp_font_zh18, ZVP_COLOR_TEXT_SUB);
     lv_obj_set_pos(s_pose.lbl_empty_hint, 260, 150);
     lv_obj_set_width(s_pose.lbl_empty_hint, 352);
@@ -901,8 +901,8 @@ void zvp_ui_pose_subpage_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
     bool act = zvp_pose_is_active(p);
     zvp_ui_set_mini_btn_tone(s_pose.btn_toggle, act ? ZVP_UI_TONE_GREEN : ZVP_UI_TONE_NEUTRAL);
     zvp_ui_set_label_if_changed(s_pose.lbl_toggle,
-                                act ? ZVP_TR("已开启", "ON", "Bật", "入", "เปิด", "ON")
-                                    : ZVP_TR("已关闭", "OFF", "Tắt", "切", "ปิด", "OFF"));
+                                act ? ZVP_TR("已开启", "ON", "Bật", "入", "เปิด", "ON", "已開啟")
+                                    : ZVP_TR("已关闭", "OFF", "Tắt", "切", "ปิด", "OFF", "已關閉"));
     zvp_ui_set_text_color_if_changed(s_pose.lbl_toggle,
                                      act ? ZVP_COLOR_EDIT_GREEN : ZVP_COLOR_TEXT_SUB);
 
@@ -925,20 +925,20 @@ void zvp_ui_pose_subpage_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
     zvp_ui_set_text_color_if_changed(s_pose.opt_vals[3], ZVP_COLOR_WHITE);
 
     zvp_ui_set_label_if_changed(s_pose.opt_vals[4],
-                                p->cfg.mirror ? ZVP_TR("已镜像", "ON", "Bật", "入", "เปิด", "ON")
-                                              : ZVP_TR("关", "OFF", "Tắt", "切", "ปิด", "OFF"));
+                                p->cfg.mirror ? ZVP_TR("已镜像", "ON", "Bật", "入", "เปิด", "ON", "已映象")
+                                              : ZVP_TR("关", "OFF", "Tắt", "切", "ปิด", "OFF", "關"));
     zvp_ui_set_text_color_if_changed(s_pose.opt_vals[4],
                                      p->cfg.mirror ? ZVP_COLOR_FOCUS_AMBER : ZVP_COLOR_TEXT_SUB);
 
     zvp_ui_set_label_if_changed(s_pose.opt_vals[5],
-                                p->cfg.rocker_switch ? ZVP_TR("W/T顺序", "W/T Seq", "WT thứ tự", "WT順次", "WT ลำดับ", "Urutan W/T")
-                                                     : ZVP_TR("关闭", "OFF", "Tắt", "切", "ปิด", "OFF"));
+                                p->cfg.rocker_switch ? ZVP_TR("W/T顺序", "W/T Seq", "WT thứ tự", "WT順次", "WT ลำดับ", "Urutan W/T", "W/T順序")
+                                                     : ZVP_TR("关闭", "OFF", "Tắt", "切", "ปิด", "OFF", "關閉"));
     zvp_ui_set_text_color_if_changed(s_pose.opt_vals[5],
                                      p->cfg.rocker_switch ? ZVP_COLOR_FOCUS_AMBER : ZVP_COLOR_TEXT_SUB);
 
     zvp_ui_set_label_if_changed(s_pose.opt_vals[6],
                                 p->cfg.param_fade ? "15%"
-                                                  : ZVP_TR("关闭", "OFF", "Tắt", "切", "ปิด", "OFF"));
+                                                  : ZVP_TR("关闭", "OFF", "Tắt", "切", "ปิด", "OFF", "關閉"));
     zvp_ui_set_text_color_if_changed(s_pose.opt_vals[6],
                                      p->cfg.param_fade ? ZVP_COLOR_FOCUS_AMBER : ZVP_COLOR_TEXT_SUB);
 
@@ -1188,9 +1188,9 @@ void zvp_ui_pose_format_summary(const zvp_runtime_t *rt, char *buf, size_t cap, 
         it = &rt->pose.items[idx];
     }
     if (!act && rt->pose.last_err == ZVP_POSE_ERR_DEXP_ACTIVE) {
-        snprintf(buf, cap, "%s", ZVP_TR("与双重曝光互斥\n请先关闭重曝", "DExp Active\nStop DExp first", "Trùng Phơi kép\nTắt Phơi kép", "多重露光と排他\n先に多重露光を終了", "ชนกับภาพซ้อน\nปิดภาพซ้อนก่อน", "DExp Aktif\nHentikan dulu"));
+        snprintf(buf, cap, "%s", ZVP_TR("与双重曝光互斥\n请先关闭重曝", "DExp Active\nStop DExp first", "Trùng Phơi kép\nTắt Phơi kép", "多重露光と排他\n先に多重露光を終了", "ชนกับภาพซ้อน\nปิดภาพซ้อนก่อน", "DExp Aktif\nHentikan dulu", "與雙重曝光互斥\n請先關閉重曝"));
     } else if (!it) {
-        snprintf(buf, cap, "%s", ZVP_TR("SD卡 /ZVP/POSES\n放入 PNG/JPG/.zppose", "SD /ZVP/POSES\nPNG/JPG/.zppose", "SD /ZVP/POSES\nPNG/JPG/.zppose", "SD /ZVP/POSES へ\nPNG/JPG/.zppose を配置", "ใส่ PNG/JPG/.zppose ใน\nSD /ZVP/POSES", "SD /ZVP/POSES\nPNG/JPG/.zppose"));
+        snprintf(buf, cap, "%s", ZVP_TR("SD卡 /ZVP/POSES\n放入 PNG/JPG/.zppose", "SD /ZVP/POSES\nPNG/JPG/.zppose", "SD /ZVP/POSES\nPNG/JPG/.zppose", "SD /ZVP/POSES へ\nPNG/JPG/.zppose を配置", "ใส่ PNG/JPG/.zppose ใน\nSD /ZVP/POSES", "SD /ZVP/POSES\nPNG/JPG/.zppose", "SD卡 /ZVP/POSES\n放入 PNG/JPG/.zppose"));
     } else {
         char short_g[24];
         pose_format_short_group_name(it->group_name[0] ? it->group_name : it->name,

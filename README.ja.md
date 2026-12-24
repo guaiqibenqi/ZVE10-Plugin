@@ -16,7 +16,7 @@
   <a href="#スポンサー支援"><img src="https://img.shields.io/badge/Sponsor-Token%20Support-ff69b4?style=flat-square&logo=githubsponsors&logoColor=white" height="20" alt="スポンサー支援"></a>
 </p>
 
-[English](README.en.md) · [简体中文](README.md) · [Tiếng Việt](README.vi.md) · **日本語** · [ภาษาไทย](README.th.md) · [Bahasa Indonesia](README.id.md)
+[English](README.en.md) · [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [Tiếng Việt](README.vi.md) · **日本語** · [ภาษาไทย](README.th.md) · [Bahasa Indonesia](README.id.md)
 
 [機能一覧](#-機能一覧) · [クイックスタート](#-クイックスタート) · [よく使う操作](#-よく使う操作) · [ドキュメントと作成ガイド](#-ドキュメントと作成ガイド) · [ZVP-Share フィルタ＆ポーズ市場](https://nolan2628.github.io/ZVP-Share/) · [コミュニティ](#-コミュニティ) · [スポンサー支援](#スポンサー支援)
 
@@ -35,7 +35,8 @@
 | **表示** | **ポーズガイド（線画オーバーレイ）** | ✅ | 浮遊バー無しのクリーンなライブビュー表示（下部バー回避 16:9 中央、シャッター/タッチ完全透過）。C1 専用設定画面で `.zppose`、`2×3` 一覧、5視点、反転、「撮影開始」を設定可。重力自動回転、表示中の W/T ズームレバー一時切替（1.2秒上部ピル通知）、設定変更時の 15% 自動薄表示（S1半押し即復帰）対応。[ZVP-Share ポーズ市場](https://nolan2628.github.io/ZVP-Share/) 連携 |
 | **表示** | **液晶キャリブ / アスペクト枠** | ✅ | 背面液晶の見え方のみを改善する透過リアルタイム色調整（記録ファイルへ影響なし）。12種のアスペクト比マスク＆三分割ガイド |
 | **表示** | **モニタLUT / カラーパッド / 再生AF枠** | ✅ | Log/HLG モニタLUT還元、`Fn` 長押しで撮って出しに反映する2次元カラー/WBパッド、単写再生時の合焦点AF枠表示 |
-| **画質** | **4.9K超解像 & 全幅ビニング録画** | ✅ | 4.9Kオーバーサンプリング（1080p `8/10bit 4:2:2`、4K 150M）および 1080p `3×3` ハードウェア全幅ビニングによる低ローリングシャッター録画（RAMのみ・フラッシュ非書込） |
+| **画質** | **4.9K超解像 & 全幅ビニング録画** | ✅ | 4.9Kオーバーサンプリング（1080p `8/10bit 4:2:2`、4K 150M）および 1080p `3×3` ハードウェア全幅ビニングによる低ローリングシャッター録画（RAMのみ・フラッシュ非書込。注：現在の `10-bit` は **10-bit コンテナに 8-bit データを格納**しており、実効階調は `8-bit` と真の `10-bit` の中間です） |
+| **画質** | **RAW外部収録（HD 30P `cRAW` · USB）** | 🧪 | 「画質」タイル内（既定 `ZVP_FEAT_CRAW=OFF`）；`2016×1134` ハードウェア ARW2 `cRAW`（`1.0 B/px`、暗部約 **12-bit**・全体相当約 **11-bit**）、**USB PCリモート専用（SD書込禁止）**、`XAVC HD 30P` 自動同期と**非動画モード警告**に対応。コンソール無しの独立GUI **`ZVP-Tool.exe`**（中/英ライブ切替・ハンドシェイク状態・PC側での複数クリップ録画制御・出力先記憶・進捗バー付き CinemaDNG + `.WAV` 展開、`ZVP_USB_*` 接頭辞）同梱。`SSD録画` と `4.9K 30` は未対応のためグレーアウト |
 | **画質** | **安全シャッター速度** | ✅ | リアルタイム換算焦点距離に応じて静止画の下限シャッター速度を自動維持（動画モードとは自動分離） |
 | **画質** | **録画ロック (AWB / AE)** | ✅ | 4モード（`切 / AWB / AE / AWB+AE`）で録画中のAWB・AEを自動固定＆停止時自動解除。右上の `AWB-L` 表示とズームレバー手動AWBロック対応（純正モデルAPI使用・NVRAM非書込） |
 | **ツール** | **フォーカス / フィルム連写・多重露光** | ✅ | 自動ステップ・フォーカスブラケット、2/3枚フィルムシミュレーションブラケット、半透明ガイド付きカメラ内多重露光（EXIF保持） |
@@ -54,7 +55,7 @@
 - **全体ルールとルーティング**：[`AGENTS.md`](AGENTS.md)
 - **インストール＆トラブルシュート Skill**：[`.agents/skills/zve10-plugin-install/SKILL.md`](.agents/skills/zve10-plugin-install/SKILL.md)
 
-Agent が **[GitHub Releases](https://github.com/nolan2628/ZVE10-Plugin/releases)** から **フル版（`full`）** または **ライト版（`lite`）** の日本語ビルド（`libzve10plugin-full-ja.so` / `libzve10plugin-lite-ja.so`、5言語 `zh / en / vi / ja / th` 対応。**機能を選んでカスタマイズする場合は本リポジトリを Fork し、ご自身の Actions -> Custom Plugin Build でクラウドビルド**してください。**一般ユーザーのローカルビルドは厳禁・開発者限定**）を自動取得し、SHA256・ABI検証、機体チェック、転送、有効化、ログ確認まで順に安全実行します。
+Agent が **[GitHub Releases](https://github.com/nolan2628/ZVE10-Plugin/releases)** から **フル版（`full`）** または **ライト版（`lite`）** の日本語ビルド（`libzve10plugin-full-ja.so` / `libzve10plugin-lite-ja.so`、7言語 `zh / tw / en / vi / ja / th / id` 対応。**機能を選んでカスタマイズする場合は本リポジトリを Fork し、ご自身の Actions -> Custom Plugin Build でクラウドビルド**してください。**一般ユーザーのローカルビルドは厳禁・開発者限定**）を自動取得し、SHA256・ABI検証、機体チェック、転送、有効化、ログ確認まで順に安全実行します。
 
 ### 方法 2：手動 USB インストール＆ソースからビルド
 - **Windows 初回接続の注意**：[`zadig-2.9.exe`](https://github.com/pbatard/libwdi/releases/download/v1.5.1/zadig-2.9.exe) を入手し、マスストレージ（`054C:0D95`）と Sony サービスモード（`054C:0336`）の両方に **`libusbK`** ドライバをインストールしてください。通信中にカメラ画面へ **「接続された機器を確認してください」** と表示されても正常動作のため、**絶対にケーブルを抜かないでください**。
@@ -99,7 +100,7 @@ Agent が **[GitHub Releases](https://github.com/nolan2628/ZVE10-Plugin/releases
 | 手動USB導入・完全アンインストール・ビルド手順・構成を見る | **[開発者ガイド（英語）](docs/developer-guide.en.md)** · [中国語](docs/developer-guide.md) |
 | `.cube` / `.xmp` / `.dcp` や参照写真から `.zplook` フィルタを作成する | **[フィルタ学習 Skill](.agents/skills/zve10-look-train/SKILL.md)** · [ZVP-Share フィルタ市場](https://nolan2628.github.io/ZVP-Share/) |
 | AI生成・写真トレース・ローカル抽出で5視点 `.zppose` パックを作る | **[ポーズ作成＆パック Skill](.agents/skills/zve10-pose-pack/SKILL.md)** · [ZVP-Share ポーズ市場](https://nolan2628.github.io/ZVP-Share/) |
-| 仮想モードダイヤル・カラーパイプライン解析・UI設計仕様を読む | [仮想モードダイヤル](docs/virtual-mode-dial.md) · [カラーパイプライン解析](docs/zve10_color_pipeline_map.md) · [DESIGN.md](DESIGN.md) |
+| 仮想モードダイヤル・カラーパイプライン解析・USB RAW外部収録アーキテクチャ・UI設計仕様を読む | [仮想モードダイヤル](docs/virtual-mode-dial.md) · [カラーパイプライン解析](docs/zve10_color_pipeline_map.md) · [USB外部収録設計](docs/zve10_usb_rec_architecture.md) · [DESIGN.md](DESIGN.md) |
 
 ---
 

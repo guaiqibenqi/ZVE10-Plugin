@@ -13,12 +13,13 @@ on:
           - LITE
           - FULL
       language:
-        description: "界面语言: zh(简体中文) / en(English) / vi(Tiếng Việt) / ja(日本語) / th(ภาษาไทย) / id(Bahasa Indonesia)"
+        description: "界面语言: zh(简体中文) / tw(繁體中文) / en(English) / vi(Tiếng Việt) / ja(日本語) / th(ภาษาไทย) / id(Bahasa Indonesia)"
         type: choice
         required: true
         default: "zh"
         options:
           - zh
+          - tw
           - en
           - vi
           - ja
@@ -104,6 +105,10 @@ on:
         description: "[影像] 录像自动锁定 AWB/AE 与变焦拨杆手动 AWB 锁定"
         type: boolean
         default: false
+      feat_craw:
+        description: "[影像/实验] HD 30P 硬件 cRAW USB 外录 (仅限 USB 电脑遥控，禁用 SD 卡)"
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -154,20 +159,23 @@ jobs:
           F_VIDEO_META: ${{ inputs.feat_video_meta }}
           F_FILTER_LOG: ${{ inputs.feat_filter_log }}
           F_REC_LOCK: ${{ inputs.feat_rec_lock }}
+          F_CRAW: ${{ inputs.feat_craw }}
         run: |
           to_onoff() { [ "$1" = "true" ] && echo "ON" || echo "OFF"; }
 
-          LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF"
+          LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF -DZVP_LANG_TW=OFF"
           if [ "$LANG_CODE" = "en" ]; then
-            LANG_ARGS="-DZVP_LANG_EN=ON -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF"
+            LANG_ARGS="-DZVP_LANG_EN=ON -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF -DZVP_LANG_TW=OFF"
           elif [ "$LANG_CODE" = "vi" ]; then
-            LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=ON -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF"
+            LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=ON -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF -DZVP_LANG_TW=OFF"
           elif [ "$LANG_CODE" = "ja" ]; then
-            LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=ON -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF"
+            LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=ON -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF -DZVP_LANG_TW=OFF"
           elif [ "$LANG_CODE" = "th" ]; then
-            LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=ON -DZVP_LANG_ID=OFF"
+            LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=ON -DZVP_LANG_ID=OFF -DZVP_LANG_TW=OFF"
           elif [ "$LANG_CODE" = "id" ]; then
-            LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=ON"
+            LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=ON -DZVP_LANG_TW=OFF"
+          elif [ "$LANG_CODE" = "tw" ]; then
+            LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF -DZVP_LANG_TW=ON"
           fi
 
           FEAT_ARGS=""
@@ -193,6 +201,7 @@ jobs:
           -DZVP_FEAT_VIDEO_META=$(to_onoff "$F_VIDEO_META")
           -DZVP_FEAT_FILTER_LOG=$(to_onoff "$F_FILTER_LOG")
           -DZVP_FEAT_REC_LOCK=$(to_onoff "$F_REC_LOCK")
+          -DZVP_FEAT_CRAW=$(to_onoff "$F_CRAW")
           EOF
           )"
             FEAT_ARGS="$(echo "$FEAT_ARGS" | tr '\n' ' ')"

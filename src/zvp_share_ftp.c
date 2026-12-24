@@ -353,7 +353,7 @@ static int perform_single_upload(zvp_share_ctx_t *ctx, const zvp_share_media_ite
     char url[320];
     if (zvp_share_build_ftp_url(&cfg, item->name, url, sizeof(url)) != 0) {
         snprintf(ctx->ftp_status_text, sizeof(ctx->ftp_status_text), "%s",
-                 ZVP_TR("未配置有效 FTP URL", "Invalid FTP URL", "URL FTP không hợp lệ", "無効なFTP URL", "URL FTP ไม่ถูกต้อง", "URL FTP tidak valid"));
+                 ZVP_TR("未配置有效 FTP URL", "Invalid FTP URL", "URL FTP không hợp lệ", "無効なFTP URL", "URL FTP ไม่ถูกต้อง", "URL FTP tidak valid", "未配置有效 FTP URL"));
         return -EINVAL;
     }
 
@@ -403,7 +403,7 @@ static int perform_single_upload(zvp_share_ctx_t *ctx, const zvp_share_media_ite
     snprintf(ctx->ftp_cur_file, sizeof(ctx->ftp_cur_file), "%s", item->name);
     ctx->ftp_uploading = true;
     snprintf(ctx->ftp_status_text, sizeof(ctx->ftp_status_text),
-             ZVP_TR("推送 %s...", "Uploading %s...", "Đang tải %s...", "%s 送信中...", "กำลังส่ง %s...", "Mengunggah %s..."), item->name);
+             ZVP_TR("推送 %s...", "Uploading %s...", "Đang tải %s...", "%s 送信中...", "กำลังส่ง %s...", "Mengunggah %s...", "推送 %s..."), item->name);
 
     (void)s_curl_easy_setopt(curl, resolve_curl_opt("URL", 10002), url);
     (void)s_curl_easy_setopt(curl, resolve_curl_opt("READDATA", 10009), &rs);
@@ -526,13 +526,13 @@ static void *ftp_worker_loop(void *arg)
                 list_add_path(&s_seen_paths, &s_seen_count, &s_seen_cap, item.path);
                 pthread_mutex_unlock(&s_ftp_lock);
                 snprintf(ctx->ftp_status_text, sizeof(ctx->ftp_status_text),
-                         ZVP_TR("已传 %u · %uKB/s", "Sent %u · %uKB/s", "Đã gửi %u · %uKB/s", "送信済 %u · %uKB/s", "ส่งแล้ว %u · %uKB/s", "Terkirim %u · %uKB/s"),
+                         ZVP_TR("已传 %u · %uKB/s", "Sent %u · %uKB/s", "Đã gửi %u · %uKB/s", "送信済 %u · %uKB/s", "ส่งแล้ว %u · %uKB/s", "Terkirim %u · %uKB/s", "已傳 %u · %uKB/s"),
                          (unsigned)ctx->ftp_sent_ok, (unsigned)ctx->ftp_last_kbps);
             } else if (!s_ftp_stop) {
                 ctx->ftp_sent_fail++;
                 const char *err_s = (s_curl_easy_strerror && crc > 0) ? s_curl_easy_strerror(crc) : "err";
                 snprintf(ctx->ftp_status_text, sizeof(ctx->ftp_status_text),
-                         ZVP_TR("失败(%d): %s", "Fail(%d): %s", "Lỗi(%d): %s", "失敗(%d): %s", "ล้มเหลว(%d): %s", "Gagal(%d): %s"), crc, err_s);
+                         ZVP_TR("失败(%d): %s", "Fail(%d): %s", "Lỗi(%d): %s", "失敗(%d): %s", "ล้มเหลว(%d): %s", "Gagal(%d): %s", "失敗(%d): %s"), crc, err_s);
             }
             continue;
         }
@@ -671,11 +671,11 @@ int zvp_share_ftp_push_pending(zvp_share_ctx_t *ctx)
 
     if (added > 0u) {
         snprintf(ctx->ftp_status_text, sizeof(ctx->ftp_status_text),
-                 ZVP_TR("已入队 %u 张待推", "Queued %u files", "Đã xếp %u tệp", "%u 枚を待機追加", "เข้าคิว %u ไฟล์", "Antre %u file"), (unsigned)added);
+                 ZVP_TR("已入队 %u 张待推", "Queued %u files", "Đã xếp %u tệp", "%u 枚を待機追加", "เข้าคิว %u ไฟล์", "Antre %u file", "已入隊 %u 張待推"), (unsigned)added);
         zvp_logf("[share] ftp manual push queued %u files", (unsigned)added);
     } else if (!ctx->ftp_uploading) {
         snprintf(ctx->ftp_status_text, sizeof(ctx->ftp_status_text), "%s",
-                 ZVP_TR("已全部推送 (无待传新图)", "All matched files sent", "Đã gửi hết ảnh mới", "新規写真なし (送信済)", "ส่งครบทั้งหมดแล้ว", "Semua file terkirim"));
+                 ZVP_TR("已全部推送 (无待传新图)", "All matched files sent", "Đã gửi hết ảnh mới", "新規写真なし (送信済)", "ส่งครบทั้งหมดแล้ว", "Semua file terkirim", "已全部推送 (無待傳新圖)"));
     }
     return (int)added;
 }

@@ -381,8 +381,8 @@ void zvp_share_init(zvp_share_ctx_t *ctx, const zvp_share_platform_ops_t *ops)
         ctx->ops = *ops;
     }
     ctx->state = ZVP_SHARE_OFF;
-    set_status(ctx, ZVP_TR("待机 (无线共享已关闭)", "Standby (Share Wi-Fi OFF)", "Chờ (Chia sẻ đang tắt)", "待機 (共有オフ)", "พร้อม (แชร์ปิดอยู่)", "Siaga (Wi-Fi Berbagi OFF)"));
-    snprintf(ctx->ftp_status_text, sizeof(ctx->ftp_status_text), "%s", ZVP_TR("FTP 待命", "FTP Standby", "FTP chờ", "FTP待機", "FTP รอใช้งาน", "FTP Siaga"));
+    set_status(ctx, ZVP_TR("待机 (无线共享已关闭)", "Standby (Share Wi-Fi OFF)", "Chờ (Chia sẻ đang tắt)", "待機 (共有オフ)", "พร้อม (แชร์ปิดอยู่)", "Siaga (Wi-Fi Berbagi OFF)", "待機 (無線共享已關閉)"));
+    snprintf(ctx->ftp_status_text, sizeof(ctx->ftp_status_text), "%s", ZVP_TR("FTP 待命", "FTP Standby", "FTP chờ", "FTP待機", "FTP รอใช้งาน", "FTP Siaga", "FTP 待命"));
 }
 
 int zvp_share_load_config(zvp_share_ctx_t *ctx)
@@ -489,9 +489,9 @@ void zvp_share_complete_async(zvp_share_ctx_t *ctx, bool enable, int rc,
         ctx->last_error[0] = '\0';
         zvp_share_free_media(ctx);
         if (rc == 0) {
-            set_status(ctx, ZVP_TR("已关闭 (Wi-Fi 已下电)", "OFF (Wi-Fi powered down)", "Đã tắt (Wi-Fi ngắt nguồn)", "オフ (Wi-Fi電源断)", "ปิดแล้ว (ปิดไฟ Wi-Fi)", "OFF (Wi-Fi mati)"));
+            set_status(ctx, ZVP_TR("已关闭 (Wi-Fi 已下电)", "OFF (Wi-Fi powered down)", "Đã tắt (Wi-Fi ngắt nguồn)", "オフ (Wi-Fi電源断)", "ปิดแล้ว (ปิดไฟ Wi-Fi)", "OFF (Wi-Fi mati)", "已關閉 (Wi-Fi 已下電)"));
             snprintf(ctx->ftp_status_text, sizeof(ctx->ftp_status_text), "%s",
-                     ZVP_TR("FTP 待命", "FTP Standby", "FTP chờ", "FTP待機", "FTP รอใช้งาน", "FTP Siaga"));
+                     ZVP_TR("FTP 待命", "FTP Standby", "FTP chờ", "FTP待機", "FTP รอใช้งาน", "FTP Siaga", "FTP 待命"));
         } else {
             snprintf(ctx->last_error, sizeof(ctx->last_error), "%s",
                      (err && err[0]) ? err : "wifi_down failed");
@@ -521,7 +521,7 @@ void zvp_share_complete_async(zvp_share_ctx_t *ctx, bool enable, int rc,
         ctx->active_ip[0] = '\0';
         ctx->active_ssid[0] = '\0';
         snprintf(ctx->last_error, sizeof(ctx->last_error), "%s",
-                 (err && err[0]) ? err : ZVP_TR("Wi-Fi 启动失败", "Wi-Fi start failed", "Lỗi bật Wi-Fi", "Wi-Fi起動失敗", "เปิด Wi-Fi ไม่สำเร็จ", "Gagal nyalakan Wi-Fi"));
+                 (err && err[0]) ? err : ZVP_TR("Wi-Fi 启动失败", "Wi-Fi start failed", "Lỗi bật Wi-Fi", "Wi-Fi起動失敗", "เปิด Wi-Fi ไม่สำเร็จ", "Gagal nyalakan Wi-Fi", "Wi-Fi 啟動失敗"));
         set_status(ctx, ctx->last_error);
 #if defined(__GNUC__)
         __sync_synchronize();
@@ -550,12 +550,12 @@ void zvp_share_complete_async(zvp_share_ctx_t *ctx, bool enable, int rc,
 
     if (ctx->cfg.wifi_mode == ZVP_SHARE_WIFI_AP) {
         snprintf(ctx->status_text, sizeof(ctx->status_text),
-                 ZVP_TR("AP就绪 Ch.%u | %s:%u", "AP Ready Ch.%u | %s:%u", "AP Ch.%u | %s:%u", "AP Ch.%u | %s:%u", "AP Ch.%u | %s:%u", "AP Siap Ch.%u | %s:%u"),
+                 ZVP_TR("AP就绪 Ch.%u | %s:%u", "AP Ready Ch.%u | %s:%u", "AP Ch.%u | %s:%u", "AP Ch.%u | %s:%u", "AP Ch.%u | %s:%u", "AP Siap Ch.%u | %s:%u", "AP就緒 Ch.%u | %s:%u"),
                  (unsigned)ctx->cfg.ap_channel, ctx->active_ip,
                  (unsigned)(ctx->cfg.http_port ? ctx->cfg.http_port : ZVP_SHARE_DEFAULT_HTTP_PORT));
     } else {
         snprintf(ctx->status_text, sizeof(ctx->status_text),
-                 ZVP_TR("STA已连 %s | %s:%u", "STA %s | %s:%u", "STA %s | %s:%u", "STA %s | %s:%u", "STA %s | %s:%u", "STA %s | %s:%u"),
+                 ZVP_TR("STA已连 %s | %s:%u", "STA %s | %s:%u", "STA %s | %s:%u", "STA %s | %s:%u", "STA %s | %s:%u", "STA %s | %s:%u", "STA已連 %s | %s:%u"),
                  ctx->active_ssid, ctx->active_ip,
                  (unsigned)(ctx->cfg.http_port ? ctx->cfg.http_port : ZVP_SHARE_DEFAULT_HTTP_PORT));
     }
@@ -575,7 +575,7 @@ int zvp_share_set_enabled(zvp_share_ctx_t *ctx, bool enable)
     if (enable && ctx->cfg.wifi_mode == ZVP_SHARE_WIFI_STA && !ctx->cfg.sta_ssid[0]) {
         ctx->state = ZVP_SHARE_ERR;
         snprintf(ctx->last_error, sizeof(ctx->last_error), "%s",
-                 ZVP_TR("STA 未配置路由器 SSID", "STA SSID not configured", "Chưa đặt SSID STA", "STAのSSID未設定", "ยังไม่ได้ตั้ง SSID STA", "SSID STA belum diatur"));
+                 ZVP_TR("STA 未配置路由器 SSID", "STA SSID not configured", "Chưa đặt SSID STA", "STAのSSID未設定", "ยังไม่ได้ตั้ง SSID STA", "SSID STA belum diatur", "STA 未配置路由器 SSID"));
         set_status(ctx, ctx->last_error);
         return -1;
     }
@@ -584,14 +584,14 @@ int zvp_share_set_enabled(zvp_share_ctx_t *ctx, bool enable)
     ctx->busy = true;
     ctx->state = enable ? ZVP_SHARE_STARTING : ZVP_SHARE_STOPPING;
     set_status(ctx, enable
-               ? ZVP_TR("正在后台启动 Wi-Fi...", "Starting Wi-Fi...", "Đang bật Wi-Fi...", "Wi-Fi起動中...", "กำลังเปิด Wi-Fi...", "Menyalakan Wi-Fi...")
-               : ZVP_TR("正在停止并下电 Wi-Fi...", "Stopping Wi-Fi...", "Đang tắt Wi-Fi...", "Wi-Fi停止中...", "กำลังปิด Wi-Fi...", "Mematikan Wi-Fi..."));
+               ? ZVP_TR("正在后台启动 Wi-Fi...", "Starting Wi-Fi...", "Đang bật Wi-Fi...", "Wi-Fi起動中...", "กำลังเปิด Wi-Fi...", "Menyalakan Wi-Fi...", "正在後臺啟動 Wi-Fi...")
+               : ZVP_TR("正在停止并下电 Wi-Fi...", "Stopping Wi-Fi...", "Đang tắt Wi-Fi...", "Wi-Fi停止中...", "กำลังปิด Wi-Fi...", "Mematikan Wi-Fi...", "正在停止並下電 Wi-Fi..."));
 
     if (ctx->ops.async_request) {
         int arc = ctx->ops.async_request(ctx, enable);
         if (arc != 0) {
             zvp_share_complete_async(ctx, enable, arc, NULL, NULL,
-                                     ZVP_TR("异步线程派发失败", "Async dispatch failed", "Lỗi luồng nền", "非同期開始失敗", "เริ่มเธรดไม่สำเร็จ", "Gagal mulai thread latar"));
+                                     ZVP_TR("异步线程派发失败", "Async dispatch failed", "Lỗi luồng nền", "非同期開始失敗", "เริ่มเธรดไม่สำเร็จ", "Gagal mulai thread latar", "非同步執行緒派發失敗"));
             return arc;
         }
         return 0;
@@ -663,7 +663,7 @@ int zvp_share_full_reset(zvp_share_ctx_t *ctx)
     ctx->ftp_cur_sent_bytes = 0u;
     ctx->ftp_cur_total_bytes = 0u;
     ctx->ftp_cur_file[0] = '\0';
-    snprintf(ctx->ftp_status_text, sizeof(ctx->ftp_status_text), "%s", ZVP_TR("FTP 待命", "FTP Standby", "FTP chờ", "FTP待機", "FTP รอใช้งาน", "FTP Siaga"));
+    snprintf(ctx->ftp_status_text, sizeof(ctx->ftp_status_text), "%s", ZVP_TR("FTP 待命", "FTP Standby", "FTP chờ", "FTP待機", "FTP รอใช้งาน", "FTP Siaga", "FTP 待命"));
     if (ctx->ops.wifi_down) {
         if (ctx->ops.wifi_down() != 0) {
             rc = -1;
@@ -678,7 +678,7 @@ int zvp_share_full_reset(zvp_share_ctx_t *ctx)
     ctx->active_ssid[0] = '\0';
     ctx->last_error[0] = '\0';
     zvp_share_free_media(ctx);
-    set_status(ctx, ZVP_TR("待机 (无线共享已关闭)", "Standby (Share Wi-Fi OFF)", "Chờ (Chia sẻ đang tắt)", "待機 (共有オフ)", "พร้อม (แชร์ปิดอยู่)", "Siaga (Wi-Fi Berbagi OFF)"));
+    set_status(ctx, ZVP_TR("待机 (无线共享已关闭)", "Standby (Share Wi-Fi OFF)", "Chờ (Chia sẻ đang tắt)", "待機 (共有オフ)", "พร้อม (แชร์ปิดอยู่)", "Siaga (Wi-Fi Berbagi OFF)", "待機 (無線共享已關閉)"));
     return rc;
 }
 
@@ -701,7 +701,7 @@ void zvp_share_mark_quiesced(zvp_share_ctx_t *ctx)
     ctx->active_ssid[0] = '\0';
     ctx->last_error[0] = '\0';
     zvp_share_free_media(ctx);
-    set_status(ctx, ZVP_TR("待机 (无线共享已关闭)", "Standby (Share Wi-Fi OFF)", "Chờ (Chia sẻ đang tắt)", "待機 (共有オフ)", "พร้อม (แชร์ปิดอยู่)", "Siaga (Wi-Fi Berbagi OFF)"));
+    set_status(ctx, ZVP_TR("待机 (无线共享已关闭)", "Standby (Share Wi-Fi OFF)", "Chờ (Chia sẻ đang tắt)", "待機 (共有オフ)", "พร้อม (แชร์ปิดอยู่)", "Siaga (Wi-Fi Berbagi OFF)", "待機 (無線共享已關閉)"));
 }
 
 static size_t append_qr_escaped(char *dst, size_t cap, size_t off, const char *src)
@@ -1361,12 +1361,12 @@ int zvp_share_trigger_ftp_push(zvp_share_ctx_t *ctx)
     if (!ctx) return -1;
     if (ctx->state != ZVP_SHARE_READY) {
         snprintf(ctx->ftp_status_text, sizeof(ctx->ftp_status_text), "%s",
-                 ZVP_TR("请先开启无线共享", "Enable Share Wi-Fi first", "Bật chia sẻ Wi-Fi trước", "先に共有Wi-Fiを有効化", "เปิดแชร์ Wi-Fi ก่อน", "Aktifkan Wi-Fi Berbagi dulu"));
+                 ZVP_TR("请先开启无线共享", "Enable Share Wi-Fi first", "Bật chia sẻ Wi-Fi trước", "先に共有Wi-Fiを有効化", "เปิดแชร์ Wi-Fi ก่อน", "Aktifkan Wi-Fi Berbagi dulu", "請先開啟無線共享"));
         return -1;
     }
     if (!ctx->cfg.ftp_url[0]) {
         snprintf(ctx->ftp_status_text, sizeof(ctx->ftp_status_text), "%s",
-                 ZVP_TR("未配置 FTP 地址 (请网页设置)", "FTP URL empty (Set in Web)", "Chưa đặt URL FTP", "FTP URL未設定 (Webで設定)", "ยังไม่ได้ตั้ง URL FTP", "URL FTP kosong (Atur di Web)"));
+                 ZVP_TR("未配置 FTP 地址 (请网页设置)", "FTP URL empty (Set in Web)", "Chưa đặt URL FTP", "FTP URL未設定 (Webで設定)", "ยังไม่ได้ตั้ง URL FTP", "URL FTP kosong (Atur di Web)", "未配置 FTP 地址 (請網頁設定)"));
         return -1;
     }
     if (ctx->ops.ftp_push_pending) {
@@ -1776,7 +1776,7 @@ int zvp_share_set_sta_credentials(zvp_share_ctx_t *ctx, const char *ssid, const 
     ctx->config_dirty = true;
     (void)zvp_share_save_config(ctx);
     snprintf(ctx->status_text, sizeof(ctx->status_text),
-             ZVP_TR("已选路由器: %s", "Router set: %s", "Router: %s", "ルーター: %s", "เราเตอร์: %s", "Router dipilih: %s"),
+             ZVP_TR("已选路由器: %s", "Router set: %s", "Router: %s", "ルーター: %s", "เราเตอร์: %s", "Router dipilih: %s", "已選路由器: %s"),
              ctx->cfg.sta_ssid);
     return 0;
 }

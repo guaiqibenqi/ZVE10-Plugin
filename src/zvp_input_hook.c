@@ -57,6 +57,7 @@ typedef struct zvp_zoom_func_meta {
     const char          *ja;
     const char          *th;
     const char          *id;
+    const char          *tw;
 } zvp_zoom_func_meta_t;
 
 /* 存活虚拟槽位（按优先级）：槽 0 为机身无物理键的 C4；
@@ -71,146 +72,146 @@ static const zvp_zoom_func_meta_t k_zoom_func_table[ZVP_ZOOM_FUNC_COUNT] = {
     [ZVP_ZOOM_FUNC_STOCK] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "原厂默认(变焦)", "Stock (Zoom)", "Mặc định (zoom)",
-        "標準 (ズーム)", "ค่าเดิม (ซูม)", "Bawaan (Zoom)"
+        "標準 (ズーム)", "ค่าเดิม (ซูม)", "Bawaan (Zoom)", "原廠預設(變焦)"
     },
     [ZVP_ZOOM_FUNC_EXP_FOCUS] = {
         0u, ZVP_ZOOM_SLOT_PREF_AEL, ZVP_CUST_FID_FOCUS_MAG_S, ZVP_CUST_FID_FOCUS_MAG_M,
         "放大对焦", "Focus Magnifier", "Phóng đại lấy nét",
-        "ピント拡大", "ขยายจุดโฟกัส", "Perbesar Fokus"
+        "ピント拡大", "ขยายจุดโฟกัส", "Perbesar Fokus", "放大對焦"
     },
     [ZVP_ZOOM_FUNC_WB] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_WB, ZVP_CUST_FID_WB,
         "白平衡", "White Balance", "Cân bằng trắng",
-        "ホワイトバランス", "ไวท์บาลานซ์", "White Balance"
+        "ホワイトバランス", "ไวท์บาลานซ์", "White Balance", "白平衡"
     },
     [ZVP_ZOOM_FUNC_AEL] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_AEL_TOGGLE_S, ZVP_CUST_FID_AEL_TOGGLE_M,
         "AE锁定", "AEL", "Khóa AE",
-        "AEロック", "ล็อก AE", "Kunci AE"
+        "AEロック", "ล็อก AE", "Kunci AE", "AE鎖定"
     },
     [ZVP_ZOOM_FUNC_AF_MF] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_AFMF_TOGGLE, ZVP_CUST_FID_AFMF_TOGGLE,
         "AF·MF切换", "AF/MF Toggle", "Chuyển AF/MF",
-        "AF/MF切替", "สลับ AF/MF", "Alih AF/MF"
+        "AF/MF切替", "สลับ AF/MF", "Alih AF/MF", "AF·MF切換"
     },
     [ZVP_ZOOM_FUNC_PEAKING] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_PEAKING_S, ZVP_CUST_FID_PEAKING_M,
         "峰值", "Peaking", "Viền nét",
-        "ピーキング", "พีคกิ้ง", "Peaking"
+        "ピーキング", "พีคกิ้ง", "Peaking", "峰值對焦"
     },
     [ZVP_ZOOM_FUNC_ZEBRA] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_ZEBRA_S, ZVP_CUST_FID_ZEBRA_M,
         "斑马纹", "Zebra", "Sọc zebra",
-        "ゼブラ表示", "ลายม้าลาย", "Zebra"
+        "ゼブラ表示", "ลายม้าลาย", "Zebra", "斑馬紋"
     },
     [ZVP_ZOOM_FUNC_EXP_MODE] = {
         0u, ZVP_ZOOM_SLOT_ONLY_AEL, ZVP_CUST_FID_SHOOT_MODE, ZVP_CUST_FID_SHOOT_MODE,
         "曝光模式P·A·S·M", "Exp Mode P/A/S/M", "Phơi sáng P/A/S/M",
-        "露出モードP/A/S/M", "โหมดวัดแสง P/A/S/M", "Mode Eks P/A/S/M"
+        "露出モードP/A/S/M", "โหมดวัดแสง P/A/S/M", "Mode Eks P/A/S/M", "曝光模式P·A·S·M"
     },
     [ZVP_ZOOM_FUNC_REMOVED_C2] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "虚拟C2(已移除)", "Virtual C2 (removed)", "Phím C2 ảo (đã bỏ)",
-        "仮想C2(廃止)", "C2 เสมือน (ลบแล้ว)", "C2 Virtual (dihapus)"
+        "仮想C2(廃止)", "C2 เสมือน (ลบแล้ว)", "C2 Virtual (dihapus)", "虛擬C2(已移除)"
     },
     [ZVP_ZOOM_FUNC_REMOVED_C3] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "虚拟C3(已移除)", "Virtual C3 (removed)", "Phím C3 ảo (đã bỏ)",
-        "仮想C3(廃止)", "C3 เสมือน (ลบแล้ว)", "C3 Virtual (dihapus)"
+        "仮想C3(廃止)", "C3 เสมือน (ลบแล้ว)", "C3 Virtual (dihapus)", "虛擬C3(已移除)"
     },
     [ZVP_ZOOM_FUNC_DISABLE] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "变焦拨杆禁用", "Disable Lever", "Tắt cần zoom",
-        "レバー無効", "ปิดก้านซูม", "Matikan Tuas"
+        "レバー無効", "ปิดก้านซูม", "Matikan Tuas", "停用變焦撥桿"
     },
     [ZVP_ZOOM_FUNC_SAFETY_SHUTTER] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "安全快门切换", "Safety Shutter", "Chớp an toàn",
-        "安全シャッター切替", "ชัตเตอร์ปลอดภัย", "Rana Aman"
+        "安全シャッター切替", "ชัตเตอร์ปลอดภัย", "Rana Aman", "安全快門切換"
     },
     [ZVP_ZOOM_FUNC_LUT_DRAWER] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "滤镜抽屉", "Filter Drawer", "Ngăn lọc màu",
-        "フィルタドロワー", "ลิ้นชักฟิลเตอร์", "Laci Filter"
+        "フィルタドロワー", "ลิ้นชักฟิลเตอร์", "Laci Filter", "濾鏡抽屜"
     },
     /* —— 原厂「自定义操作」高频功能（FuncID 见 include/zvp_abi.h）—— */
     [ZVP_ZOOM_FUNC_ISO] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_ISO, ZVP_CUST_FID_ISO,
         "ISO感光度", "ISO", "Độ nhạy ISO",
-        "ISO感度", "ค่า ISO", "ISO"
+        "ISO感度", "ค่า ISO", "ISO", "ISO感光度"
     },
     [ZVP_ZOOM_FUNC_EXP_COMP] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_EXP_COMP, ZVP_CUST_FID_EXP_COMP,
         "曝光补偿", "Exposure Comp.", "Bù phơi sáng",
-        "露出補正", "ชดเชยแสง", "Komp. Eksposur"
+        "露出補正", "ชดเชยแสง", "Komp. Eksposur", "曝光補償"
     },
     [ZVP_ZOOM_FUNC_METERING] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_METERING, ZVP_CUST_FID_METERING,
         "测光模式", "Metering Mode", "Đo sáng",
-        "測光モード", "โหมดวัดแสง", "Mode Metering"
+        "測光モード", "โหมดวัดแสง", "Mode Metering", "測光模式"
     },
     [ZVP_ZOOM_FUNC_DRIVE_MODE] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_DRIVE_MODE, ZVP_CUST_FID_DRIVE_MODE,
         "驱动模式", "Drive Mode", "Chế độ chụp",
-        "ドライブモード", "โหมดขับเคลื่อน", "Mode Drive"
+        "ドライブモード", "โหมดขับเคลื่อน", "Mode Drive", "驅動模式"
     },
     [ZVP_ZOOM_FUNC_CREATIVE_STYLE] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_CREATIVE_STYLE, ZVP_CUST_FID_CREATIVE_STYLE,
         "创意风格", "Creative Style", "Phong cách sáng tạo",
-        "クリエイティブスタイル", "สไตล์สร้างสรรค์", "Gaya Kreatif"
+        "クリエイティブスタイル", "สไตล์สร้างสรรค์", "Gaya Kreatif", "創意風格"
     },
     [ZVP_ZOOM_FUNC_PICTURE_PROFILE] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_PICTURE_PROFILE, ZVP_CUST_FID_PICTURE_PROFILE,
         "图像配置文件", "Picture Profile", "Hồ sơ hình ảnh",
-        "ピクチャープロファイル", "โปรไฟล์ภาพ", "Profil Gambar"
+        "ピクチャープロファイル", "โปรไฟล์ภาพ", "Profil Gambar", "相片設定檔"
     },
     [ZVP_ZOOM_FUNC_FOCUS_MODE] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_FOCUS_MODE, ZVP_CUST_FID_FOCUS_MODE,
         "对焦模式", "Focus Mode", "Chế độ lấy nét",
-        "フォーカスモード", "โหมดโฟกัส", "Mode Fokus"
+        "フォーカスモード", "โหมดโฟกัส", "Mode Fokus", "對焦模式"
     },
     [ZVP_ZOOM_FUNC_FOCUS_AREA] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_FOCUS_AREA, ZVP_CUST_FID_FOCUS_AREA,
         "对焦区域", "Focus Area", "Vùng lấy nét",
-        "フォーカスエリア", "พื้นที่โฟกัส", "Area Fokus"
+        "フォーカスエリア", "พื้นที่โฟกัส", "Area Fokus", "對焦區域"
     },
     [ZVP_ZOOM_FUNC_FACE_DETECT] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_FACE_DETECT, ZVP_CUST_FID_FACE_DETECT,
         "人脸检测/笑脸", "Face/Smile Detect", "Nhận diện khuôn mặt",
-        "顔/瞳検出", "ตรวจจับใบหน้า", "Deteksi Wajah"
+        "顔/瞳検出", "ตรวจจับใบหน้า", "Deteksi Wajah", "人臉偵測/笑臉"
     },
     [ZVP_ZOOM_FUNC_SOFT_SKIN] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_SOFT_SKIN, ZVP_CUST_FID_SOFT_SKIN,
         "柔肤效果", "Soft Skin Effect", "Làm mịn da",
-        "美肌効果", "ผิวนุ่มนวล", "Halus Kulit"
+        "美肌効果", "ผิวนุ่มนวล", "Halus Kulit", "柔膚效果"
     },
     [ZVP_ZOOM_FUNC_PORTRAIT_FRAME] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_PORTRAIT_FRAME, ZVP_CUST_FID_PORTRAIT_FRAME,
         "肖像构图", "Portrait Framing", "Bố cục chân dung",
-        "オートフレーミング", "จัดกรอบบุคคล", "Bingkai Potret"
+        "オートフレーミング", "จัดกรอบบุคคล", "Bingkai Potret", "肖像構圖"
     },
     [ZVP_ZOOM_FUNC_LOCK_ON_AF] = {
         0u, ZVP_ZOOM_SLOT_FLEX, ZVP_CUST_FID_LOCK_ON_AF, ZVP_CUST_FID_LOCK_ON_AF,
         "对象跟踪", "Lock-on AF", "Bám đuổi đối tượng",
-        "トラッキングAF", "ติดตามวัตถุ AF", "Lacak AF"
+        "トラッキングAF", "ติดตามวัตถุ AF", "Lacak AF", "物件追蹤"
     },
     /* 不占用任何原厂自定义键槽：拨杆事件在插件内部转为拨盘手势，原厂 setter 直接写曝光模式 */
     [ZVP_ZOOM_FUNC_MODE_DIAL] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "虚拟模式拨盘", "Virtual Mode Dial", "Vòng xoay chế độ ảo",
-        "仮想モードダイヤル", "แป้นหมุนโหมดเสมือน", "Dial Mode Virtual"
+        "仮想モードダイヤル", "แป้นหมุนโหมดเสมือน", "Dial Mode Virtual", "虛擬模式轉盤"
     },
     /* 不占用任何原厂自定义键槽：纯插件姿势引导开关/切下一张 */
     [ZVP_ZOOM_FUNC_POSE_GUIDE] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "姿势引导", "Pose Guide", "Dáng mẫu",
-        "ポーズガイド", "ไกด์ท่าโพส", "Panduan Pose"
+        "ポーズガイド", "ไกด์ท่าโพส", "Panduan Pose", "姿勢引導"
     },
     /* 不占用任何原厂自定义键槽：纯插件手动 AWB 锁定切换 */
     [ZVP_ZOOM_FUNC_AWB_LOCK] = {
         0u, ZVP_ZOOM_SLOT_NONE, 0u, 0u,
         "AWB锁定", "AWB Lock", "Khóa AWB",
-        "AWBロック", "ล็อก AWB", "Kunci AWB"
+        "AWBロック", "ล็อก AWB", "Kunci AWB", "AWB鎖定"
     },
 };
 
@@ -601,6 +602,7 @@ const char *zvp_zoom_func_label(zvp_zoom_func_t func, zvp_label_lang_t lang)
     case ZVP_LABEL_JA: return k_zoom_func_table[func].ja;
     case ZVP_LABEL_TH: return k_zoom_func_table[func].th;
     case ZVP_LABEL_ID: return k_zoom_func_table[func].id;
+    case ZVP_LABEL_TW: return k_zoom_func_table[func].tw;
     case ZVP_LABEL_EN:
     default:           return k_zoom_func_table[func].en;
     }

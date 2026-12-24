@@ -23,9 +23,9 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/* 编译期 UI 语言序号，与 zvp_label_lang_t 对齐（EN=0, ZH=1, VI=2, JA=3, TH=4, ID=5）。
+/* 编译期 UI 语言序号，与 zvp_label_lang_t 对齐（EN=0, ZH=1, VI=2, JA=3, TH=4, ID=5, TW=6）。
  * 供动态功能名标签函数使用，避免运行期语言状态。 */
-#if (defined(ZVP_LANG_EN) + defined(ZVP_LANG_VI) + defined(ZVP_LANG_JA) + defined(ZVP_LANG_TH) + defined(ZVP_LANG_ID)) > 1
+#if (defined(ZVP_LANG_EN) + defined(ZVP_LANG_VI) + defined(ZVP_LANG_JA) + defined(ZVP_LANG_TH) + defined(ZVP_LANG_ID) + defined(ZVP_LANG_TW)) > 1
 #error "Select a single UI language"
 #elif defined(ZVP_LANG_EN)
 #define ZVP_RACT_LANG 0
@@ -37,6 +37,8 @@
 #define ZVP_RACT_LANG 4
 #elif defined(ZVP_LANG_ID)
 #define ZVP_RACT_LANG 5
+#elif defined(ZVP_LANG_TW)
+#define ZVP_RACT_LANG 6
 #else
 #define ZVP_RACT_LANG 1
 #endif

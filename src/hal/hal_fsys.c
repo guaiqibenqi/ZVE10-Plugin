@@ -28,6 +28,15 @@ typedef int      (*zvp_fn_fsys_close_t)(int handle);
 typedef int      (*zvp_fn_fsys_get_free_t)(int drv_char, uint32_t *out_info);
 typedef int      (*zvp_fn_fsys_remove_t)(const char *path);
 typedef int      (*zvp_fn_fsys_mkdir_t)(const char *path);
+#if ZVP_FEAT_CRAW
+typedef int      (*zvp_fn_fsys_wdirect_t)(const char *path, const void *time24,
+                                          uint32_t filesize, const zvp_craw_extent_t *exts,
+                                          uint32_t count);
+typedef int      (*zvp_fn_mcmn_set_dir_t)(uint32_t filesize, uint32_t align_size,
+                                          const zvp_craw_extent_t *exts, uint32_t count,
+                                          uint32_t *out_token, uint32_t *out_aligned_size);
+typedef int      (*zvp_fn_mcmn_clr_dir_t)(uint32_t token);
+#endif
 
 static zvp_fn_fsys_mounts_t     s_fsys_mounts     = NULL;
 static zvp_fn_fsys_find_first_t s_fsys_find_first = NULL;
@@ -40,6 +49,11 @@ static zvp_fn_fsys_close_t      s_fsys_close      = NULL;
 static zvp_fn_fsys_get_free_t   s_fsys_free       = NULL;
 static zvp_fn_fsys_remove_t     s_fsys_remove     = NULL;
 static zvp_fn_fsys_mkdir_t      s_fsys_mkdir      = NULL;
+#if ZVP_FEAT_CRAW
+static zvp_fn_fsys_wdirect_t    s_fsys_wdirect    = NULL;
+static zvp_fn_mcmn_set_dir_t    s_mcmn_set        = NULL;
+static zvp_fn_mcmn_clr_dir_t    s_mcmn_clr        = NULL;
+#endif
 
 /* Fsys_Open / Fsys_Remove 必须解析到 libInfraFsys 的原始实现，不能用
  * zvp_hal_find_sym(RTLD_DEFAULT)：插件自身导出了同名钩子（zvp_fopen_hook.c），
@@ -112,6 +126,11 @@ static void resolve_fsys_syms(void)
     if (!s_fsys_free)       s_fsys_free       = (zvp_fn_fsys_get_free_t)zvp_hal_find_sym("Fsys_GetFreeSpace", NULL);
     if (!s_fsys_remove)     s_fsys_remove     = resolve_fsys_remove_raw();
     if (!s_fsys_mkdir)      s_fsys_mkdir      = (zvp_fn_fsys_mkdir_t)resolve_libinfrafsys_sym("Fsys_Mkdir");
+#if ZVP_FEAT_CRAW
+    if (!s_fsys_wdirect)    s_fsys_wdirect    = (zvp_fn_fsys_wdirect_t)zvp_hal_find_sym("Fsys_WriteDirectFile", NULL);
+    if (!s_mcmn_set)        s_mcmn_set        = (zvp_fn_mcmn_set_dir_t)zvp_hal_find_sym("mcmn_buf_SetDirectFileArea", NULL);
+    if (!s_mcmn_clr)        s_mcmn_clr        = (zvp_fn_mcmn_clr_dir_t)zvp_hal_find_sym("mcmn_buf_ClearDirectFileArea", NULL);
+#endif
 }
 
 static bool is_fsys_drive_path(const char *p)
@@ -180,6 +199,74 @@ int zvp_hal_remove_file(const char *path)
     return 0;
 }
 
+#if ZVP_FEAT_CRAW
+int zvp_hal_fsys_seek(int fh, uint64_t offset, int whence)
+{
+    resolve_fsys_syms();
+    if (!s_fsys_seek) {
+        return -1;
+    }
+    int64_t new_pos = 0;
+    return s_fsys_seek(fh, (int64_t)offset, whence, &new_pos);
+}
+
+int zvp_hal_fsys_open_direct(const char *path, int *out_fh)
+{
+    resolve_fsys_syms();
+    if (!s_fsys_open || !path || !out_fh) {
+        return -1;
+    }
+    int fh = -1;
+    int rc = s_fsys_open(path, &fh, 0x26);
+    if (rc != 0 || fh < 0) {
+        return rc ? rc : -2;
+    }
+    *out_fh = fh;
+    return 0;
+}
+
+int zvp_hal_fsys_write_direct(int fh, uint32_t align_sz,
+                              const zvp_craw_extent_t *exts, uint32_t count,
+                              uint32_t total_bytes)
+{
+    resolve_fsys_syms();
+    if (!s_mcmn_set || !s_mcmn_clr || !s_fsys_write ||
+        !exts || count == 0u || count > 8u || total_bytes == 0u) {
+        return -1;
+    }
+    uint32_t tok = 0u;
+    uint32_t aligned_sz = 0u;
+    int sdc = s_mcmn_set(total_bytes, align_sz, exts, count, &tok, &aligned_sz);
+    if (sdc != 0 || tok == 0u) {
+        return sdc ? sdc : -2;
+    }
+    int wr = s_fsys_write(fh, (const void *)(uintptr_t)tok, aligned_sz);
+    (void)s_mcmn_clr(tok);
+    return wr;
+}
+
+int zvp_hal_fsys_close(int fh)
+{
+    resolve_fsys_syms();
+    if (!s_fsys_close) {
+        return -1;
+    }
+    return s_fsys_close(fh);
+}
+
+int zvp_hal_fsys_write_file_direct(const char *path, uint32_t total_bytes,
+                                   const zvp_craw_extent_t *exts, uint32_t count)
+{
+    resolve_fsys_syms();
+    if (!s_fsys_wdirect || !path || !exts || count == 0u || count > 8u || total_bytes == 0u) {
+        return -1;
+    }
+    uint8_t fsys_time[24];
+    memset(fsys_time, 0, sizeof(fsys_time));
+    return s_fsys_wdirect(path, fsys_time, total_bytes, exts, count);
+}
+#endif /* ZVP_FEAT_CRAW */
+
 int zvp_hal_fsys_get_free_mb_drv(int drv_char, uint32_t *out_free_mb)
 {
     resolve_fsys_syms();
@@ -211,10 +298,10 @@ void zvp_bridge_cleanup_internal_drive_b(void)
     }
 
     static const char *const k_b_targets[] = {
-        "B:/ZVC00001.RAW",
-        "B:/ZVC00001.WAV",
-        "B:/ZVC00002.RAW",
-        "B:/ZVC00002.WAV",
+        "B:/ZVP00001.RAW",
+        "B:/ZVP00001.WAV",
+        "B:/ZVP00002.RAW",
+        "B:/ZVP00002.WAV",
         "B:/ZVPD07.BIN"
     };
 

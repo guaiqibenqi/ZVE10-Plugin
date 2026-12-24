@@ -16,7 +16,7 @@ Non-destructive · Clean semi-transparent menu · Instant safe rollback
   <a href="#sponsor"><img src="https://img.shields.io/badge/Sponsor-Token%20Support-ff69b4?style=flat-square&logo=githubsponsors&logoColor=white" height="20" alt="Sponsor"></a>
 </p>
 
-**English** · [简体中文](README.md) · [Tiếng Việt](README.vi.md) · [日本語](README.ja.md) · [ภาษาไทย](README.th.md) · [Bahasa Indonesia](README.id.md)
+**English** · [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [Tiếng Việt](README.vi.md) · [日本語](README.ja.md) · [ภาษาไทย](README.th.md) · [Bahasa Indonesia](README.id.md)
 
 [Features](#-features) · [Quick Start](#-quick-start) · [Quick Controls](#-quick-controls) · [Docs & Creator Guides](#-docs--creator-guides) · [ZVP-Share Hub](https://nolan2628.github.io/ZVP-Share/) · [Community](#-community) · [Sponsor](#sponsor)
 
@@ -35,7 +35,8 @@ Non-destructive · Clean semi-transparent menu · Instant safe rollback
 | **Display** | **Portrait Pose Line-Art Guide** | ✅ | Zero-overlay clean live-view guide (centered in 16:9 above the stock bar, full shutter/touch pass-through); dedicated C1 setup page with `.zppose` packs, `2×3` gallery, 5 angles, mirror & Start button; supports auto gravity rotation, temporary W/T rocker cycling (1.2s top pill toast) & 15% auto-fade while adjusting params (instant restore on S1 half-press), plus [ZVP-Share Poses](https://nolan2628.github.io/ZVP-Share/) |
 | **Display** | **LCD Calibration / Aspect Mask** | ✅ | Rear-LCD-only transparent calibration workbench (zero effect on recorded files); 12 aspect masks & rule-of-thirds guides |
 | **Display** | **Monitor LUT / Color Pad / AF Box** | ✅ | Log/HLG Monitor LUT restore, long-press `Fn` 2D Color/WB pad baked SOOC, and single-photo playback focus box |
-| **Image** | **4.9K Oversampling & Full-FOV Binning** | ✅ | 4.9K oversampling (1080p `8/10-bit 4:2:2`, 4K 150M) and 1080p `3×3` hardware full-FOV binning for reduced rolling shutter, RAM-only |
+| **Image** | **4.9K Oversampling & Full-FOV Binning** | ✅ | 4.9K oversampling (1080p `8/10-bit 4:2:2`, 4K 150M) and 1080p `3×3` hardware full-FOV binning for reduced rolling shutter, RAM-only (Note: `10-bit` currently writes **8-bit content inside a 10-bit container**, with real-world color gradation between `8-bit` and true `10-bit`) |
+| **Image** | **RAW External Rec (HD 30P `cRAW` · USB)** | 🧪 | Inside the **Image** tile (`ZVP_FEAT_CRAW=OFF` by default); captures `2016×1134` HW ARW2 `cRAW` (`1.0 B/px`, near-**12-bit** shadows / ~**11-bit** effective range), strictly **USB PC Remote only (SD card disabled)**, auto-syncs stock movie preset to `XAVC HD 30P` with **non-movie mode warning**; paired with standalone **`ZVP-Tool.exe`** (no-console GUI, live CN/EN toggle, handshake status, PC Start/Stop multi-clip control, remembered output dir, CinemaDNG + `.WAV` unpacker with progress bar, `ZVP_USB_*` prefix); `SSD Rec` & `4.9K 30` remain disabled (WIP) |
 | **Image** | **Safety Shutter** | ✅ | Automatic minimum still shutter speed floor scaled by real-time equivalent focal length (isolated from movie mode) |
 | **Image** | **Recording Auto-Lock (AWB/AE)** | ✅ | 4-mode toggle (`Off / AWB / AE / AWB+AE`) locking AWB & AE while recording with auto-release on stop, top-right `AWB-L` indicator, and manual zoom-lever AWB Lock toggle (native model API, zero NVRAM writes) |
 | **Tools** | **Focus / Film Bracket & Double Exposure** | ✅ | Automated multi-step focus bracketing, 2/3-shot RAM film bracketing, and in-camera Double Exposure with ghost preview & EXIF |
@@ -54,7 +55,7 @@ Connect your ZV-E10 over USB (**Mass Storage** mode) and ask your AI coding assi
 - **Global routing & guardrails**: [`AGENTS.md`](AGENTS.md)
 - **Install & troubleshooting Skill**: [`.agents/skills/zve10-plugin-install/SKILL.md`](.agents/skills/zve10-plugin-install/SKILL.md)
 
-The Agent automatically fetches the matching **`full`** or **`lite`** release binary (`zh` / `en` / `vi` / `ja` / `th`) from **[GitHub Releases](https://github.com/nolan2628/ZVE10-Plugin/releases)** (for **custom feature selection**, **Fork this repository** and build in the cloud via **Actions -> Custom Plugin Build** — **local compilation is strictly prohibited for regular users and restricted to developers only**), then runs serialized SHA256/ABI checks, camera health checks, staging, preload setup, and log verification step by step.
+The Agent automatically fetches the matching **`full`** or **`lite`** release binary (`zh` / `tw` / `en` / `vi` / `ja` / `th` / `id`) from **[GitHub Releases](https://github.com/nolan2628/ZVE10-Plugin/releases)** (for **custom feature selection**, **Fork this repository** and build in the cloud via **Actions -> Custom Plugin Build** — **local compilation is strictly prohibited for regular users and restricted to developers only**), then runs serialized SHA256/ABI checks, camera health checks, staging, preload setup, and log verification step by step.
 
 ### Option 2: Manual USB Install & Building from Source
 - **Windows First-Time Driver Note**: Download [`zadig-2.9.exe`](https://github.com/pbatard/libwdi/releases/download/v1.5.1/zadig-2.9.exe) and install **`libusbK`** for both Mass Storage (`054C:0D95`) and Service Mode (`054C:0336`). Seeing **"Check the connected device"** on the LCD during USB communication is normal — **do NOT unplug the cable**.
@@ -94,7 +95,7 @@ The Agent automatically fetches the matching **`full`** or **`lite`** release bi
 | Manual USB install, full uninstall, source build & repo layout | **[Developer Guide (English)](docs/developer-guide.en.md)** · [简体中文](docs/developer-guide.md) |
 | Train custom `.zplook` filters from `.cube` / `.xmp` / `.dcp` or photo pairs | **[Filter Training Skill](.agents/skills/zve10-look-train/SKILL.md)** · [ZVP-Share Looks](https://nolan2628.github.io/ZVP-Share/) |
 | Create 5-angle `.zppose` pose packs via AI generation, photo redraw, or `--from-photo` | **[Pose Creation & Packing Skill](.agents/skills/zve10-pose-pack/SKILL.md)** · [ZVP-Share Poses](https://nolan2628.github.io/ZVP-Share/) |
-| Deep dives: Virtual Mode Dial, color pipeline RE, or 640×480 UI spec | [Virtual Mode Dial](docs/virtual-mode-dial.md) · [Color Pipeline Map](docs/zve10_color_pipeline_map.md) · [DESIGN.md](DESIGN.md) |
+| Deep dives: Virtual Mode Dial, color pipeline RE, USB RAW ExtRec architecture, or 640×480 UI spec | [Virtual Mode Dial](docs/virtual-mode-dial.md) · [Color Pipeline Map](docs/zve10_color_pipeline_map.md) · [USB ExtRec Architecture](docs/zve10_usb_rec_architecture.md) · [DESIGN.md](DESIGN.md) |
 
 ---
 

@@ -152,12 +152,12 @@ static void format_slot_value(zvp_remap_key_t key, uint8_t target, char *buf, si
     uint8_t r = slot_lock_reason(key, target);
     if (r == 2u) {
         snprintf(buf, cap, "%s",
-                 ZVP_TR("插件菜单呼出键", "Menu Hotkey", "Phím menu", "メニュー呼出", "ปุ่มเปิดเมนู", "Tombol Menu"));
+                 ZVP_TR("插件菜单呼出键", "Menu Hotkey", "Phím menu", "メニュー呼出", "ปุ่มเปิดเมนู", "Tombol Menu", "外掛選單快捷鍵"));
     } else if (r == 1u) {
         snprintf(buf, cap, "%s", zvp_stock_func_label(ZVP_RSF_MENU, ZVP_RACT_LANG));
     } else if (r == 3u) {
         snprintf(buf, cap, "%s",
-                 ZVP_TR("Fn 联动", "Fn Combo", "Fn liên kết", "Fn 連動", "Fn เชื่อมโยง", "Fn Kombinasi"));
+                 ZVP_TR("Fn 联动", "Fn Combo", "Fn liên kết", "Fn 連動", "Fn เชื่อมโยง", "Fn Kombinasi", "Fn 聯動"));
     } else {
         uint16_t act = current_act(key, target);
         if (act == ZVP_RACT_DEFAULT && key == ZVP_RK_FN && target == 1u) {
@@ -267,8 +267,8 @@ static void hk_option_text(zvp_remap_key_t key, bool is_long, char *buf, size_t 
 {
     snprintf(buf, cap, "%s · %s",
              zvp_remap_key_label(key, ZVP_RACT_LANG),
-             is_long ? ZVP_TR("长按", "Long", "Dài", "長押", "กดค้าง", "Tahan")
-                     : ZVP_TR("短按", "Short", "Ngắn", "短押", "กดสั้น", "Singkat"));
+             is_long ? ZVP_TR("长按", "Long", "Dài", "長押", "กดค้าง", "Tahan", "長按")
+                     : ZVP_TR("短按", "Short", "Ngắn", "短押", "กดสั้น", "Singkat", "短按"));
 }
 
 static void refresh_home(void)
@@ -284,15 +284,15 @@ static void refresh_home(void)
             current_menu_hotkey(&hk, &hk_long);
             snprintf(buf, sizeof(buf), "%s · %s",
                      zvp_remap_key_label(hk, ZVP_RACT_LANG),
-                     hk_long ? ZVP_TR("长按", "Long", "Dài", "長押", "กดค้าง", "Tahan")
-                             : ZVP_TR("短按", "Short", "Ngắn", "短押", "กดสั้น", "Singkat"));
+                     hk_long ? ZVP_TR("长按", "Long", "Dài", "長押", "กดค้าง", "Tahan", "長按")
+                             : ZVP_TR("短按", "Short", "Ngắn", "短押", "กดสั้น", "Singkat", "短按"));
             zvp_ui_set_label_if_changed(s_km.row_lbl_b[r], buf);
             continue;
         }
         if (r == KM_ROW_COMBO_SW) {
             bool en = rt->input.remap_cfg.combo_enabled != 0u;
-            const char *txt = en ? ZVP_TR("已开启", "ON", "Bật", "有効", "เปิด", "ON")
-                                 : ZVP_TR("已关闭", "OFF", "Tắt", "無効", "ปิด", "OFF");
+            const char *txt = en ? ZVP_TR("已开启", "ON", "Bật", "有効", "เปิด", "ON", "已開啟")
+                                 : ZVP_TR("已关闭", "OFF", "Tắt", "無効", "ปิด", "OFF", "已關閉");
             zvp_ui_set_label_if_changed(s_km.row_lbl_b[r], txt);
             zvp_ui_set_text_color_if_changed(s_km.row_lbl_b[r],
                                              en ? ZVP_COLOR_EDIT_GREEN : ZVP_COLOR_TEXT_SUB);
@@ -303,16 +303,16 @@ static void refresh_home(void)
             char buf[128];
             if (rt->input.remap_cfg.combo_enabled == 0u) {
                 snprintf(buf, sizeof(buf), "%s",
-                         ZVP_TR("未开启", "Off", "Đang tắt", "無効", "ปิดอยู่", "Mati"));
+                         ZVP_TR("未开启", "Off", "Đang tắt", "無効", "ปิดอยู่", "Mati", "未開啟"));
             } else {
                 uint16_t act = current_combo_act(combo);
                 if (act == ZVP_RACT_DEFAULT) {
                     snprintf(buf, sizeof(buf), "%s: %s",
-                             ZVP_TR("动作", "Action", "Hành động", "動作", "การทำงาน", "Aksi"),
+                             ZVP_TR("动作", "Action", "Hành động", "動作", "การทำงาน", "Aksi", "動作"),
                              zvp_ract_label(ZVP_RACT_DEFAULT, ZVP_RACT_LANG));
                 } else {
                     snprintf(buf, sizeof(buf), "%s: %s",
-                             ZVP_TR("动作", "Action", "Hành động", "動作", "การทำงาน", "Aksi"),
+                             ZVP_TR("动作", "Action", "Hành động", "動作", "การทำงาน", "Aksi", "動作"),
                              zvp_ract_label(act, ZVP_RACT_LANG));
                 }
             }
@@ -327,7 +327,7 @@ static void refresh_home(void)
         char buf[128], v[64];
         format_slot_value(key, 1u, v, sizeof(v));
         snprintf(buf, sizeof(buf), "%s: %s",
-                 ZVP_TR("长按", "Long", "Dài", "長押", "กดค้าง", "Tahan"), v);
+                 ZVP_TR("长按", "Long", "Dài", "長押", "กดค้าง", "Tahan", "長按"), v);
         zvp_ui_set_label_if_changed(s_km.row_lbl_b[r], buf);
     }
 }
@@ -458,8 +458,8 @@ static void enter_action(zvp_ui_t *ui, uint8_t target)
         char buf[96];
         snprintf(buf, sizeof(buf), "%s / %s",
                  zvp_remap_key_label(s_km.cur_key, ZVP_RACT_LANG),
-                 target == 0u ? ZVP_TR("短按", "Short", "Ngắn", "短押", "กดสั้น", "Singkat")
-                              : ZVP_TR("长按", "Long", "Dài", "長押", "กดค้าง", "Tahan"));
+                 target == 0u ? ZVP_TR("短按", "Short", "Ngắn", "短押", "กดสั้น", "Singkat", "短按")
+                              : ZVP_TR("长按", "Long", "Dài", "長押", "กดค้าง", "Tahan", "長按"));
         zvp_ui_set_label_if_changed(s_km.lbl_act_title, buf);
     }
     /* 第 0 项固定是「原厂默认/未配置」：Fn 长按场景提示其插件默认（调色盘） */
@@ -467,7 +467,7 @@ static void enter_action(zvp_ui_t *ui, uint8_t target)
         char dbuf[128];
         if (!s_km.editing_combo && s_km.cur_key == ZVP_RK_FN && target == 1u) {
             snprintf(dbuf, sizeof(dbuf), "%s: %s",
-                     ZVP_TR("插件默认", "Plugin default", "Mặc định plugin", "プラグイン既定", "ค่าเริ่มต้นปลั๊กอิน", "Bawaan plugin"),
+                     ZVP_TR("插件默认", "Plugin default", "Mặc định plugin", "プラグイン既定", "ค่าเริ่มต้นปลั๊กอิน", "Bawaan plugin", "外掛預設"),
                      fn_long_default_label());
         } else {
             snprintf(dbuf, sizeof(dbuf), "%s", zvp_ract_label(ZVP_RACT_DEFAULT, ZVP_RACT_LANG));
@@ -594,9 +594,9 @@ static void keymap_build(zvp_ui_t *ui, lv_obj_t *page)
         bool is_combo_row = (r >= KM_ROW_COMBO_BASE && r < KM_ROW_KEY_BASE);
         const char *row_name;
         if (r == KM_ROW_HOTKEY) {
-            row_name = ZVP_TR("插件菜单呼出键", "Menu Hotkey", "Phím menu", "メニュー呼出", "ปุ่มเปิดเมนู", "Tombol Menu");
+            row_name = ZVP_TR("插件菜单呼出键", "Menu Hotkey", "Phím menu", "メニュー呼出", "ปุ่มเปิดเมนู", "Tombol Menu", "外掛選單快捷鍵");
         } else if (r == KM_ROW_COMBO_SW) {
-            row_name = ZVP_TR("Fn 联动", "Fn Combos", "Fn liên kết", "Fn 連動", "Fn เชื่อมโยง", "Fn Kombinasi");
+            row_name = ZVP_TR("Fn 联动", "Fn Combos", "Fn liên kết", "Fn 連動", "Fn เชื่อมโยง", "Fn Kombinasi", "Fn 聯動");
         } else if (is_combo_row) {
             row_name = zvp_remap_combo_label((zvp_remap_combo_t)(r - KM_ROW_COMBO_BASE), ZVP_RACT_LANG);
         } else {
@@ -653,7 +653,7 @@ static void keymap_build(zvp_ui_t *ui, lv_obj_t *page)
     s_km.hk_box = make_subpage_box(page);
 
     s_km.hk_head = zvp_ui_make_m1_subhead(s_km.hk_box,
-                                          ZVP_TR("插件菜单呼出键", "Menu Hotkey", "Phím menu", "メニュー呼出", "ปุ่มเปิดเมนู", "Tombol Menu"),
+                                          ZVP_TR("插件菜单呼出键", "Menu Hotkey", "Phím menu", "メニュー呼出", "ปุ่มเปิดเมนู", "Tombol Menu", "外掛選單快捷鍵"),
                                           on_hk_back_clicked, NULL,
                                           &s_km.btn_hk_back, &s_km.lbl_hk_hint);
     s_km.lbl_hk_title = lv_obj_get_child(s_km.hk_head, 2);

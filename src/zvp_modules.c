@@ -13,6 +13,10 @@
 #if ZVP_FEAT_REC_LOCK
 #include "zvp_rec_lock.h"
 #endif
+#if ZVP_FEAT_WIFI_SHELL || ZVP_FEAT_CRAW
+#include "../src/hal/zvp_hal.h"
+#include <stdio.h>
+#endif
 
 /* ============================================================================
  * 统一模块生命周期注册表 k_modules[] (zvp_module_t)
@@ -1375,7 +1379,133 @@ static const zvp_module_t k_mod_input = {
     .reset_factory   = mod_input_reset_factory,
 };
 
+#if ZVP_FEAT_CRAW
+static int mod_craw_init(zvp_runtime_t *rt, uint32_t c1_code)
+{
+    (void)c1_code;
+    zvp_craw_platform_ops_t craw_ops;
+    zvp_bridge_init_craw_ops(&craw_ops);
+    zvp_craw_init(&rt->craw, &craw_ops);
+    zvp_usb_rec_init(&rt->usb_rec, craw_ops.log_msg);
+    zvp_usb_rec_attach_craw(&rt->usb_rec, &rt->craw);
+    zvp_usb_host_probe_init(&rt->usb_host_probe);
+    return 0;
+}
+
+static bool mod_craw_tick(zvp_runtime_t *rt, uint64_t now_ms,
+                          bool *out_need_ui_refresh, bool *out_need_overlay_sync)
+{
+    (void)out_need_overlay_sync;
+    if (rt->craw.liro_installed &&
+        (rt->ui.active_page == ZVP_PAGE_IMAGING || rt->craw.mode != ZVP_CRAW_LIRO_BYPASS)) {
+        uint32_t prev_wseq = rt->craw.shm_snap.write_seq;
+        uint32_t prev_rec  = rt->craw.shm_snap.rec_state;
+        (void)zvp_craw_poll_telemetry(&rt->craw, now_ms);
+        if (rt->ui.built && rt->input.menu_visible && rt->ui.active_page == ZVP_PAGE_IMAGING &&
+            (prev_wseq != rt->craw.shm_snap.write_seq || prev_rec != rt->craw.shm_snap.rec_state)) {
+            if (out_need_ui_refresh) *out_need_ui_refresh = true;
+        }
+    }
+    (void)zvp_usb_rec_poll(&rt->usb_rec, now_ms, rt->craw.total_slots, rt->craw.frame_bytes);
+    return false;
+}
+
+static bool mod_craw_needs_fast_tick(const zvp_runtime_t *rt, uint64_t now_ms)
+{
+    (void)now_ms;
+    return rt->craw.liro_installed &&
+           (rt->ui.active_page == ZVP_PAGE_IMAGING || rt->craw.mode != ZVP_CRAW_LIRO_BYPASS);
+}
+
+static int mod_craw_reset_factory(zvp_runtime_t *rt)
+{
+    int rc = zvp_craw_shutdown(&rt->craw);
+    zvp_usb_rec_shutdown(&rt->usb_rec);
+    return rc;
+}
+
+static void mod_craw_shutdown(zvp_runtime_t *rt)
+{
+    (void)zvp_craw_shutdown(&rt->craw);
+    zvp_usb_rec_shutdown(&rt->usb_rec);
+}
+
+static const zvp_module_t k_mod_craw = {
+    .name             = "craw",
+    .init             = mod_craw_init,
+    .tick             = mod_craw_tick,
+    .needs_fast_tick  = mod_craw_needs_fast_tick,
+    .reset_factory    = mod_craw_reset_factory,
+    .shutdown         = mod_craw_shutdown,
+};
+#endif /* ZVP_FEAT_CRAW */
+
+#if ZVP_FEAT_WIFI_SHELL
+#define ZVP_WIFI_SHELL_AUTO_FLAG "/log/zvp_wifi_shell.auto"
+
+static int mod_wifi_shell_init(zvp_runtime_t *rt, uint32_t c1_code)
+{
+    (void)c1_code;
+    zvp_wifi_shell_init(&rt->wifi_shell, ZVP_WIFI_SHELL_DEFAULT_PORT, zvp_hal_log_msg);
+    zvp_wifi_shell_set_sd_reader(&rt->wifi_shell, zvp_bridge_read_sd_file);
+    if (zvp_hal_file_exists(ZVP_WIFI_SHELL_AUTO_FLAG) ||
+        zvp_hal_file_exists("B:/zvp_wifi_shell.auto") ||
+        zvp_hal_file_exists("A:/zvp_wifi_shell.auto")) {
+        int rc = zvp_wifi_shell_set_enabled(&rt->wifi_shell, true);
+        zvp_logf("[wifi_shell] boot auto-enable rc=%d", rc);
+    }
+    return 0;
+}
+
+static bool mod_wifi_shell_tick(zvp_runtime_t *rt, uint64_t now_ms,
+                                bool *out_need_ui_refresh, bool *out_need_overlay_sync)
+{
+    (void)out_need_overlay_sync;
+    static uint8_t  s_prev_state = 0xFFu;
+    static uint8_t  s_prev_net   = 0xFFu;
+    static uint32_t s_prev_cmds  = 0u;
+    static char     s_prev_ip[32] = {0};
+
+    zvp_wifi_shell_poll(&rt->wifi_shell, now_ms);
+    if (rt->ui.built && rt->input.menu_visible && rt->ui.active_page == ZVP_PAGE_SYSTEM) {
+        if (s_prev_state != rt->wifi_shell.state ||
+            s_prev_net   != rt->wifi_shell.net_mode ||
+            s_prev_cmds  != rt->wifi_shell.cmds_served ||
+            strcmp(s_prev_ip, rt->wifi_shell.local_ip) != 0) {
+            s_prev_state = rt->wifi_shell.state;
+            s_prev_net   = rt->wifi_shell.net_mode;
+            s_prev_cmds  = rt->wifi_shell.cmds_served;
+            snprintf(s_prev_ip, sizeof(s_prev_ip), "%s", rt->wifi_shell.local_ip);
+            if (out_need_ui_refresh) *out_need_ui_refresh = true;
+        }
+    }
+    return false;
+}
+
+static int mod_wifi_shell_reset_factory(zvp_runtime_t *rt)
+{
+    (void)zvp_hal_remove_file(ZVP_WIFI_SHELL_AUTO_FLAG);
+    return zvp_wifi_shell_set_enabled(&rt->wifi_shell, false);
+}
+
+static void mod_wifi_shell_shutdown(zvp_runtime_t *rt)
+{
+    zvp_wifi_shell_shutdown(&rt->wifi_shell);
+}
+
+static const zvp_module_t k_mod_wifi_shell = {
+    .name          = "wifi_shell",
+    .init          = mod_wifi_shell_init,
+    .tick          = mod_wifi_shell_tick,
+    .reset_factory = mod_wifi_shell_reset_factory,
+    .shutdown      = mod_wifi_shell_shutdown,
+};
+#endif /* ZVP_FEAT_WIFI_SHELL */
+
 static const zvp_module_t *const k_modules[] = {
+#if ZVP_FEAT_CRAW
+    &k_mod_craw,
+#endif
 #if ZVP_FEAT_HIRES
     &k_mod_hires,
     &k_mod_opengate,
@@ -1403,6 +1533,9 @@ static const zvp_module_t *const k_modules[] = {
 #endif
 #if ZVP_FEAT_WIFI5G
     &k_mod_wifi,
+#endif
+#if ZVP_FEAT_WIFI_SHELL
+    &k_mod_wifi_shell,
 #endif
 #if ZVP_FEAT_FILE_SHARE
     &k_mod_share,
