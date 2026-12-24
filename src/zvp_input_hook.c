@@ -1319,9 +1319,12 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
      * 未配置的键保持原有全部行为（含 Fn/DEL/变焦拨杆的既有语义与 C1 原厂直通）。
      * 原厂菜单/回放/虚拟模式拨盘/姿势引导进行中时不接管，避免破坏原厂导航与其他功能。 */
     zvp_remap_key_t rk;
-    if (!st->native_ui_open && !st->playback_active &&
-        !st->pose_active && !st->mode_dial_visible && !st->mode_dial_applying &&
+    if (!st->native_ui_open && !st->playback_active && !st->pose_active &&
         zvp_key_remap_key_from_keycode(keycode, &rk) &&
+        /* 虚拟模式转盘浮层可见/写入中不接管新按键（保护确认/取消/拨轮），
+         * 但触发浮层的那次长按仍须继续处理其松开以清理按下态。 */
+        (!(st->mode_dial_visible || st->mode_dial_applying) ||
+         st->remap_state.down[rk]) &&
         !(rk == ZVP_RK_MENU && st->lut_drawer_open) &&
         zvp_key_remap_has_custom_any(&st->remap_cfg, rk)) {
         zvp_remap_result_t rr;
