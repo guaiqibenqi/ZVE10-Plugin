@@ -2443,6 +2443,13 @@ unsigned long _ZNK3MWF6ObjMsg12GetMessageIdEv(const void *self)
  * v55: 追加 P9 —— 记录 EnterRec 前 FeaCore 状态位 [core+0x2cc] 与 self+4 标志, 并在首次
  *      EnterRec 前探测一次 MprIf::SetCacheRecParam(id=0..3,val=1) 的返回码 (仅当状态
  *      允许才会写入槽标志, 否则直接返回 0xA/5 无副作用)。 */
+static volatile int s_movie_recording;
+
+bool zvp_capture_probe_movie_recording(void)
+{
+    return __atomic_load_n(&s_movie_recording, __ATOMIC_ACQUIRE) != 0;
+}
+
 unsigned long _ZN5MprIf8EnterRecEPNS_13EnterRecParamEmm(void *self, const uint32_t *param, unsigned long a2, unsigned long a3)
 {
     static fn_mprif_enterrec_t real_fn = NULL;
@@ -2502,6 +2509,9 @@ unsigned long _ZN5MprIf8EnterRecEPNS_13EnterRecParamEmm(void *self, const uint32
         }
     }
     unsigned long rc = fn ? fn(self, param, a2, a3) : 1ul;
+    if (rc == 0ul) {
+        __atomic_store_n(&s_movie_recording, 1, __ATOMIC_RELEASE);
+    }
     if (bcr_patch) {
         for (uint32_t i = 0u; i < bcr_entries; ++i) {
             uint32_t off = i * ZVP_ENTER_PARAM_ENTRY_SZ + ZVP_ENTER_PARAM_OFF_CACHEREC;
@@ -2608,6 +2618,10 @@ static volatile uint32_t g_p6_other_calls;
 static void p6_log_call(const char *name, void *self, const void *param,
                         unsigned long a2, unsigned long a3, unsigned long rc)
 {
+    if (name && (strcmp(name, "ExitRec()") == 0 || strcmp(name, "ExitRec(p)") == 0 ||
+                 strcmp(name, "CancelRecStart") == 0)) {
+        __atomic_store_n(&s_movie_recording, 0, __ATOMIC_RELEASE);
+    }
     uint32_t n = __atomic_add_fetch(&g_p6_other_calls, 1u, __ATOMIC_RELAXED);
     if (n <= 24u || (n & 31u) == 0u) {
         zvp_logf("prerec P6 %s #%u self=%p param=%p a2=%u a3=%u rc=%u",

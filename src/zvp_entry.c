@@ -1146,6 +1146,7 @@ static bool mode_dial_apply_pp(void *user, int pp)
 static void runtime_step_mode_dial(uint64_t now, bool *io_render_now)
 {
     zvp_input_state_t *in = &g_rt.input;
+    in->movie_recording = zvp_capture_probe_movie_recording();
     bool rocker = (in->zoom_w_func == ZVP_ZOOM_FUNC_MODE_DIAL ||
                    in->zoom_t_func == ZVP_ZOOM_FUNC_MODE_DIAL);
     /* 中央键长按已统一交给「自定义按键」页：只要任意按键/组合键映射了模式拨盘，
@@ -1186,6 +1187,7 @@ static void runtime_step_mode_dial(uint64_t now, bool *io_render_now)
     if (avail) {
         zvp_bridge_read_shoot_state(&ss);
         env.interrupted = !ss.valid || ss.playback || ss.recording ||
+                          zvp_capture_probe_movie_recording() ||
                           in->menu_visible || in->lut_drawer_open ||
                           __atomic_load_n(&g_rt.power_off_seen, __ATOMIC_ACQUIRE);
         uint8_t category;
@@ -3945,6 +3947,68 @@ int _ZN12InputService16callback_convertEiP16_InfraInputEvent(int dev, zvp_infra_
 {
     static fn_cb_panel_t real_fn = NULL;
     return dispatch_key_cb_common("conv", &real_fn, "_ZN12InputService16callback_convertEiP16_InfraInputEvent", dev, ev);
+}
+
+/* 电影模式下 W/T 的原生镜头变焦还走 InputService::callback_um_zoom 直达镜头控制，
+ * 不经过 callback_convert。若拨杆已分配自定义功能（含虚拟模式拨盘）或插件 UI 正占用，
+ * 必须在此拦截，否则会出现「原厂变焦 + 插件动作」同时发生。 */
+static bool zoom_native_callback_blocked(uint32_t keycode)
+{
+    if (!g_rt.plugin_active) return false;
+    zvp_zoom_func_t f;
+    if (keycode == ZVP_KEY_ZOOM_W || keycode == ZVP_KEY_ZOOM_W_AUX) {
+        f = g_rt.input.zoom_w_func;
+    } else if (keycode == ZVP_KEY_ZOOM_T || keycode == ZVP_KEY_ZOOM_T_AUX) {
+        f = g_rt.input.zoom_t_func;
+    } else {
+        return false;
+    }
+    /* 回放态全部恢复原厂照片放大/缩略图缩放 */
+    if (g_rt.input.playback_active || is_playback_open_fast()) return false;
+    if (g_rt.input.menu_visible || g_rt.input.lut_drawer_open ||
+        g_rt.input.mode_dial_visible || g_rt.input.mode_dial_applying) {
+        return true;
+    }
+    if (g_rt.input.pose_active && g_rt.input.pose_rocker_switch_enabled) return true;
+    if ((uint32_t)f >= (uint32_t)ZVP_ZOOM_FUNC_COUNT || f == ZVP_ZOOM_FUNC_STOCK) return false;
+#if !ZVP_FEAT_SAFETY_SHUTTER
+    if (f == ZVP_ZOOM_FUNC_SAFETY_SHUTTER) return false;
+#endif
+#if !ZVP_FEAT_LUT
+    if (f == ZVP_ZOOM_FUNC_LUT_DRAWER) return false;
+#endif
+#if !ZVP_FEAT_POSE_GUIDE
+    if (f == ZVP_ZOOM_FUNC_POSE_GUIDE) return false;
+#endif
+#if !ZVP_FEAT_REC_LOCK
+    if (f == ZVP_ZOOM_FUNC_AWB_LOCK) return false;
+#endif
+    if (f == ZVP_ZOOM_FUNC_MODE_DIAL) {
+        /* 拨盘未就绪（录像中/录制中/切换视图等）保留原厂变焦作为回退 */
+        return g_rt.input.mode_dial_ready && !g_rt.input.movie_recording &&
+               !zvp_capture_probe_movie_recording();
+    }
+    return true;
+}
+
+int _ZN12InputService16callback_um_zoomEiP16_InfraInputEvent(int dev, zvp_infra_input_event_t *ev)
+{
+    static fn_cb_panel_t real_fn = NULL;
+    static uint32_t s_logs;
+    if (!real_fn) {
+        real_fn = (fn_cb_panel_t)dlsym(RTLD_NEXT, "_ZN12InputService16callback_um_zoomEiP16_InfraInputEvent");
+    }
+    if (should_bypass_all()) {
+        return real_fn ? real_fn(dev, ev) : 0;
+    }
+    bool blocked = ev && zoom_native_callback_blocked(ev->w0);
+    if (ev && s_logs < 24u) {
+        s_logs++;
+        zvp_logf("[zoom] um_zoom ev=0x%08x w2=0x%08x block=%d", (unsigned)ev->w0,
+                 (unsigned)ev->w2, blocked ? 1 : 0);
+    }
+    if (blocked) return 0;
+    return real_fn ? real_fn(dev, ev) : 0;
 }
 
 int _ZN12InputService53callback_direct_not_user_operation_and_not_reload_mssEiP16_InfraInputEvent(int dev, zvp_infra_input_event_t *ev)

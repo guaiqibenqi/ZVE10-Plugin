@@ -1536,8 +1536,9 @@ uint32_t zvp_input_process_key(zvp_input_state_t *st,
         bool is_aux = keycode == ZVP_KEY_ZOOM_W_AUX || keycode == ZVP_KEY_ZOOM_T_AUX;
         zvp_zoom_func_t lever_func = is_w ? st->zoom_w_func : st->zoom_t_func;
         bool dial_ready = (lever_func == ZVP_ZOOM_FUNC_MODE_DIAL) &&
-                          st->mode_dial_ready && !st->menu_visible &&
-                          !st->lut_drawer_open && !st->playback_active;
+                          st->mode_dial_ready && !st->movie_recording &&
+                          !st->menu_visible && !st->lut_drawer_open &&
+                          !st->playback_active;
         uint32_t dial_act = process_mode_dial_lever_key(
             is_w ? &st->mode_dial_w : &st->mode_dial_t, dial_ready, is_aux, is_press,
             is_w != st->dial_reverse);

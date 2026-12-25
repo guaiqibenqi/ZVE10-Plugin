@@ -399,7 +399,8 @@ typedef struct zvp_input_state {
     bool zoom_t_is_down;
 
     /* 虚拟模式拨盘输入态（W/T 两侧各自锁存归属，跨上下文变化保持到松开） */
-    bool mode_dial_ready; /* W/T only */
+    bool mode_dial_ready;
+    bool movie_recording;   /* entry 每帧同步的真实录像状态（录制中 W/T 不抢作模式拨盘） */
     bool dial_reverse;
     bool dial_center_enabled;
     bool dial_center_ready;
