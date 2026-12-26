@@ -193,6 +193,8 @@ def build_zcr1_header(
     frame_bytes: int,
     frame_count: int,
     drop_count: int,
+    fps_num: int = 24000,
+    fps_den: int = 1001,
 ) -> bytes:
     page = bytearray(ZCR1_HDR_BYTES)
     bpp = 12 if enc_type in (2, ZVP_ENC_BAYER12_PACKED) else 16
@@ -206,8 +208,8 @@ def build_zcr1_header(
         height,
         bpp,
         enc_type,
-        24000,
-        1001,
+        fps_num,
+        fps_den,
         frame_bytes,
         frame_count,
         drop_count,

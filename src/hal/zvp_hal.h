@@ -49,6 +49,10 @@ int      zvp_hal_append_sd_file_hdr(const char *dir, const char *path,
                                     const void *hdr, size_t hdr_len,
                                     const void *data, size_t data_len);
 int      zvp_hal_read_sd_range(const char *path, size_t offset, void *buf, size_t len, size_t *out_len);
+#if ZVP_FEAT_DOUBLE_EXP
+int      zvp_hal_scan_sd_jpeg_offsets(const char *path, size_t start_off,
+                                      uint64_t *out_offsets, int max_offsets, int *out_count);
+#endif
 void     zvp_hal_fsys_io_lock(void);
 void     zvp_hal_fsys_io_unlock(void);
 #if ZVP_FEAT_LUT

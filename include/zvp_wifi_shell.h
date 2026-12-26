@@ -75,6 +75,8 @@ typedef struct zvp_wifi_shell_ctx {
     uint64_t             last_poll_ms;
 
     bool                 wlan_started_by_us;
+    volatile bool        quiesced_for_sleep;
+    uint64_t             resume_after_ms;
     char                 local_ip[32];
     char                 local_if[24];
     char                 active_ssid[64];
@@ -97,6 +99,8 @@ void     zvp_wifi_shell_format_status(const zvp_wifi_shell_ctx_t *ctx, char *out
 void zvp_wifi_shell_init(zvp_wifi_shell_ctx_t *ctx, uint16_t port, zvp_ws_log_fn_t log_fn);
 void zvp_wifi_shell_set_sd_reader(zvp_wifi_shell_ctx_t *ctx, zvp_ws_sd_reader_fn_t reader);
 int  zvp_wifi_shell_set_enabled(zvp_wifi_shell_ctx_t *ctx, bool enable);
+bool zvp_wifi_shell_is_wifi_active(const zvp_wifi_shell_ctx_t *ctx);
+void zvp_wifi_shell_quiesce(zvp_wifi_shell_ctx_t *ctx);
 void zvp_wifi_shell_poll(zvp_wifi_shell_ctx_t *ctx, uint64_t now_ms);
 void zvp_wifi_shell_shutdown(zvp_wifi_shell_ctx_t *ctx);
 

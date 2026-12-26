@@ -46,7 +46,7 @@ option(ZVP_FEAT_POSE_GUIDE "启用人像姿势线稿引导模块" ON)
 option(ZVP_FEAT_SOUND "启用自定义快门音与左上角迷你浮窗" ON)
 option(ZVP_FEAT_ZOOM_LEVER "启用变焦拨杆 W/T 重映射与虚拟模式拨盘" ON)
 option(ZVP_FEAT_WIFI5G "启用中国区 5GHz Wi-Fi 解锁模块" ON)
-option(ZVP_FEAT_FILE_SHARE "启用无线文件共享模块 (HTTP 扫码相册 / LocalSend / FTP 推图)" ON)
+option(ZVP_FEAT_FILE_SHARE "启用无线文件共享模块 (HTTP 扫码相册 / FTP 推图)" ON)
 option(ZVP_FEAT_VIDEO_META "启用录像元数据 Sidecar JSON 输出 (依赖 ZVP_FEAT_ZOOM_LEVER)" ON)
 option(ZVP_FEAT_FILTER_LOG "启用拍照滤镜记录模块 (记录 DSC 文件名与滤镜映射)" ON)
 option(ZVP_FEAT_REC_LOCK "启用录像自动锁定 AWB/AE 与手动 AWB 锁定模块" ON)
@@ -477,7 +477,6 @@ if(NOT ZVP_BUILD_HOST_TESTS)
     if(ZVP_EFF_FEAT_FILE_SHARE)
         list(APPEND ZVP_UI_FEATURE_SOURCES
             src/zvp_share_http.c
-            src/zvp_share_localsend.c
             src/zvp_share_ftp.c
             src/zvp_share_plat.c
             src/ui/page_share.c

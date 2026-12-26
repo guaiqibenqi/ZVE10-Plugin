@@ -26,6 +26,7 @@ typedef struct zvp_dexp_ghost_ctx {
     lv_obj_t *img;
     lv_image_dsc_t dsc;
     uint32_t shown_generation;
+    uint8_t  shown_alpha;
     bool src_attached;
 } zvp_dexp_ghost_ctx_t;
 
@@ -67,6 +68,17 @@ static const char *dexp_quality_ui_name(uint8_t q)
         return ZVP_TR("高清 (半幅)", "HD (Half-Res)", "Nét (1/2)", "高画質 (1/2)", "HD (ครึ่งขนาด)", "HD (Setengah)", "高畫質 (半幅)");
     }
     return ZVP_TR("标准 (预览图)", "Std (Preview)", "Chuẩn (Xem)", "標準 (プレビュー)", "มาตรฐาน (พรีวิว)", "Std (Pratinjau)", "標準 (預覽圖)");
+}
+
+static lv_opa_t dexp_alpha_to_lv_opa(uint8_t a)
+{
+    switch ((zvp_dexp_alpha_t)a) {
+    case ZVP_DEXP_ALPHA_OFF: return LV_OPA_TRANSP;
+    case ZVP_DEXP_ALPHA_25:  return LV_OPA_20 + 13u; /* ~25% */
+    case ZVP_DEXP_ALPHA_60:  return LV_OPA_60;
+    case ZVP_DEXP_ALPHA_40:
+    default:                 return LV_OPA_40;
+    }
 }
 
 static void dexp_cycle_config(zvp_runtime_t *rt, uint32_t row, int delta, const char *src)
@@ -124,6 +136,10 @@ void zvp_ui_dexp_toggle_arm(zvp_runtime_t *rt, const char *src)
 static void dexp_rewind_action(zvp_runtime_t *rt, const char *src)
 {
     if (!rt) return;
+    if (rt->dexp.state != ZVP_DEXP_ARMED_2 && rt->dexp.state != ZVP_DEXP_DECODE_GHOST) {
+        /* 避免在 IDLE / ARMED_1 无第 1 张时反复记录 rc=-16 */
+        return;
+    }
     int rc = zvp_dexp_rewind_first(&rt->dexp, zvp_monotonic_ms());
     zvp_logf("[dexp] rewind1 by %s rc=%d", src ? src : "?", rc);
     zvp_ui_refresh(&rt->ui);
@@ -474,6 +490,7 @@ void zvp_ui_dexp_ghost_detach(void)
         lv_image_set_src(s_dexp_ghost.img, NULL);
         s_dexp_ghost.src_attached = false;
         s_dexp_ghost.shown_generation = 0u;
+        s_dexp_ghost.shown_alpha = 0xFFu;
     }
     memset(&s_dexp_ghost.dsc, 0, sizeof(s_dexp_ghost.dsc));
     lv_obj_add_flag(s_dexp_ghost.img, LV_OBJ_FLAG_HIDDEN);
@@ -486,7 +503,8 @@ void zvp_ui_dexp_ghost_sync(zvp_ui_t *ui, bool show_ghost)
     zvp_runtime_t *rt = zvp_runtime_get();
     if (!rt) return;
     zvp_dexp_ctx_t *dx = &rt->dexp;
-    bool can_show = show_ghost && zvp_dexp_ghost_visible(dx) && dx->ghost_buf != NULL;
+    bool can_show = show_ghost && zvp_dexp_ghost_visible(dx) &&
+                    dx->ghost_buf != NULL && dx->ghost_w > 0u && dx->ghost_h > 0u;
     if (!can_show) {
         zvp_ui_dexp_ghost_detach();
         return;
@@ -494,15 +512,23 @@ void zvp_ui_dexp_ghost_sync(zvp_ui_t *ui, bool show_ghost)
     if (!s_dexp_ghost.src_attached || s_dexp_ghost.shown_generation != dx->ghost_generation) {
         memset(&s_dexp_ghost.dsc, 0, sizeof(s_dexp_ghost.dsc));
         s_dexp_ghost.dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-        s_dexp_ghost.dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
-        s_dexp_ghost.dsc.header.w = ZVP_DEXP_GHOST_W;
-        s_dexp_ghost.dsc.header.h = ZVP_DEXP_GHOST_H;
-        s_dexp_ghost.dsc.header.stride = ZVP_DEXP_GHOST_W * 4u;
-        s_dexp_ghost.dsc.data_size = ZVP_DEXP_GHOST_BYTES;
+        s_dexp_ghost.dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+        s_dexp_ghost.dsc.header.w = dx->ghost_w;
+        s_dexp_ghost.dsc.header.h = dx->ghost_h;
+        s_dexp_ghost.dsc.header.stride = (uint32_t)dx->ghost_w * 2u;
+        s_dexp_ghost.dsc.data_size = (uint32_t)dx->ghost_w * (uint32_t)dx->ghost_h * 2u;
         s_dexp_ghost.dsc.data = (const uint8_t *)dx->ghost_buf;
+        lv_obj_set_pos(s_dexp_ghost.img, dx->ghost_x, dx->ghost_y);
+        lv_obj_set_size(s_dexp_ghost.img, dx->ghost_w, dx->ghost_h);
         lv_image_set_src(s_dexp_ghost.img, &s_dexp_ghost.dsc);
         s_dexp_ghost.src_attached = true;
         s_dexp_ghost.shown_generation = dx->ghost_generation;
+        s_dexp_ghost.shown_alpha = 0xFFu;
+        lv_obj_invalidate(s_dexp_ghost.img);
+    }
+    if (s_dexp_ghost.shown_alpha != dx->cfg.ghost_alpha) {
+        lv_obj_set_style_image_opa(s_dexp_ghost.img, dexp_alpha_to_lv_opa(dx->cfg.ghost_alpha), 0);
+        s_dexp_ghost.shown_alpha = dx->cfg.ghost_alpha;
         lv_obj_invalidate(s_dexp_ghost.img);
     }
     lv_obj_clear_flag(s_dexp_ghost.img, LV_OBJ_FLAG_HIDDEN);

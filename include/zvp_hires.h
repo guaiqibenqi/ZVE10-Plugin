@@ -281,6 +281,18 @@ bool zvp_movie_sync_tv_sys_valid(int tv_read_rc, uint8_t tv_sys);
  */
 bool zvp_movie_sync_spec_allowed(bool is_ntsc, zvp_movie_spec_t spec);
 
+/* 录像高采 / OpenGate 试运行熔断标志（持久化于 zvp_prefs.bin hires_reserved[0]，Issue #47） */
+#define ZVP_HIRES_TRIAL_FLAG_PENDING      0xA5u
+#define ZVP_HIRES_TRIAL_HEALTHY_MS        10000u
+
+static inline bool zvp_hires_trial_should_downgrade(uint8_t trial_flag,
+                                                    uint8_t hires_mode,
+                                                    uint8_t og_mode)
+{
+    return trial_flag == ZVP_HIRES_TRIAL_FLAG_PENDING &&
+           (hires_mode != (uint8_t)ZVP_HIRES_MODE_OFF || og_mode != 0u);
+}
+
 #ifdef __cplusplus
 }
 #endif

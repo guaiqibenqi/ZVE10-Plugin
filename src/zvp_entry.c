@@ -79,7 +79,8 @@ bool zvp_runtime_is_bypassed(void)
 bool zvp_runtime_is_power_quiescing(void)
 {
     return __atomic_load_n(&g_rt.shutting_down, __ATOMIC_ACQUIRE) ||
-           __atomic_load_n(&g_rt.power_off_seen, __ATOMIC_ACQUIRE);
+           __atomic_load_n(&g_rt.power_off_seen, __ATOMIC_ACQUIRE) ||
+           __atomic_load_n(&g_rt.suspend_active, __ATOMIC_ACQUIRE);
 }
 
 bool zvp_runtime_should_handle_native_touch(void)
@@ -813,6 +814,8 @@ void zvp_runtime_save_prefs(void)
 #if ZVP_FEAT_HIRES
     cfg.hires_mode = (uint8_t)g_rt.hires.mode;
     cfg.opengate_mode = (uint8_t)g_rt.opengate.mode;
+    cfg.hires_reserved[0] = g_rt.hires_trial_armed ? ZVP_HIRES_TRIAL_FLAG_PENDING : 0u;
+    cfg.hires_reserved[1] = 0u;
 #endif
 #if ZVP_FEAT_SAFETY_SHUTTER
     cfg.safety_preset = (uint8_t)g_rt.safety.preset;
@@ -908,9 +911,34 @@ void zvp_runtime_save_prefs(void)
     int fd = open(ZVP_PREFS_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) {
         (void)write(fd, &cfg, sizeof(cfg));
+#if ZVP_FEAT_HIRES
+        if (g_rt.hires_trial_armed) {
+            (void)fsync(fd);
+        }
+#endif
         close(fd);
     }
 }
+
+#if ZVP_FEAT_HIRES
+void zvp_runtime_arm_hires_trial(uint64_t now_ms)
+{
+    g_rt.hires_trial_armed = true;
+    g_rt.hires_trial_armed_ms = now_ms;
+    zvp_runtime_save_prefs();
+}
+
+void zvp_runtime_clear_hires_trial(const char *reason)
+{
+    if (!g_rt.hires_trial_armed) {
+        return;
+    }
+    g_rt.hires_trial_armed = false;
+    g_rt.hires_trial_armed_ms = 0u;
+    zvp_runtime_save_prefs();
+    zvp_logf("[hires] trial guard cleared (%s)", reason ? reason : "?");
+}
+#endif
 
 void zvp_runtime_reset_prefs(void)
 {
@@ -990,6 +1018,42 @@ int zvp_runtime_sync_zoom_backup(void)
 #define ZVP_DIAL_LEAVE_WINDOW_MS 10000u
 #define ZVP_DIAL_NATIVE_IAUTO 6
 
+/* 统一解析当前拍摄类别：优先采信原厂 0x01071D27 备份值；
+ * 若 FW 2.03 等场景下 backupRead 失败或与 movie_mode 不一致，在 ss->valid 时
+ * 按 ss->movie_mode 兜底推导 STILL/MOVIE，避免 env.category 恒为 UNKNOWN (#156)。 */
+static bool mode_dial_resolve_category(const zvp_shoot_state_t *ss,
+                                       uint8_t *out_category,
+                                       bool *out_bk_ok,
+                                       bool *out_mismatch,
+                                       uint8_t *out_bk_cat)
+{
+    if (out_category) *out_category = ZVP_DIAL_CATEGORY_UNKNOWN;
+    if (out_bk_ok) *out_bk_ok = false;
+    if (out_mismatch) *out_mismatch = false;
+    if (out_bk_cat) *out_bk_cat = ZVP_DIAL_CATEGORY_UNKNOWN;
+
+    uint8_t bk_cat = ZVP_DIAL_CATEGORY_UNKNOWN;
+    bool bk_ok = zvp_bridge_shoot_category_read(&bk_cat);
+    if (out_bk_ok) *out_bk_ok = bk_ok;
+    if (out_bk_cat) *out_bk_cat = bk_cat;
+
+    if (ss && ss->valid) {
+        bool consistent = bk_ok && (ss->movie_mode == (bk_cat != ZVP_DIAL_CATEGORY_STILL));
+        if (out_mismatch) *out_mismatch = bk_ok && !consistent;
+        uint8_t resolved = consistent
+                               ? bk_cat
+                               : (ss->movie_mode ? ZVP_DIAL_CATEGORY_MOVIE
+                                                 : ZVP_DIAL_CATEGORY_STILL);
+        if (out_category) *out_category = resolved;
+        return true;
+    }
+    if (bk_ok) {
+        if (out_category) *out_category = bk_cat;
+        return true;
+    }
+    return false;
+}
+
 static bool mode_dial_read_raw(void *user, int32_t *out_raw)
 {
     (void)user;
@@ -998,9 +1062,11 @@ static bool mode_dial_read_raw(void *user, int32_t *out_raw)
     }
     /* The backup changes before the engine. Confirm AUTO after the model
      * reports its Intelligent Auto exposure value. */
-    uint8_t category;
+    zvp_shoot_state_t ss = {0};
+    zvp_bridge_read_shoot_state(&ss);
+    uint8_t category = ZVP_DIAL_CATEGORY_UNKNOWN;
     bool iauto = false;
-    if (zvp_bridge_shoot_category_read(&category) &&
+    if (mode_dial_resolve_category(&ss, &category, NULL, NULL, NULL) &&
         ((g_rt.mode_dial_leave_raw != 0 && g_rt.mode_dial_leave_category == category) ||
          (*out_raw == ZVP_DIAL_NATIVE_IAUTO &&
           zvp_bridge_shoot_iauto_read(category, &iauto) && iauto))) {
@@ -1012,11 +1078,19 @@ static bool mode_dial_read_raw(void *user, int32_t *out_raw)
 static bool mode_dial_apply_raw(void *user, int32_t raw)
 {
     (void)user;
-    uint8_t category;
-    if (!zvp_bridge_shoot_category_read(&category)) {
+    zvp_shoot_state_t ss = {0};
+    zvp_bridge_read_shoot_state(&ss);
+    uint8_t category = ZVP_DIAL_CATEGORY_UNKNOWN;
+    bool bk_ok = false;
+    bool mismatch = false;
+    if (!mode_dial_resolve_category(&ss, &category, &bk_ok, &mismatch, NULL)) {
         return false;
     }
     if (raw == ZVP_EXP_CODE_IAUTO) {
+        /* iAuto 提交涉及照片/视频/S&Q 区分，要求真实备份值一致 */
+        if (!bk_ok || mismatch) {
+            return false;
+        }
         int rc = zvp_bridge_shoot_auto_commit(category);
         zvp_logf("[mode_dial] iauto commit category=%u rc=%d", (unsigned)category, rc);
         if (rc >= 0) {
@@ -1126,7 +1200,10 @@ static void mode_dial_leave_iauto_step(uint64_t now, const zvp_mode_dial_env_t *
 static bool mode_dial_read_category(void *user, uint8_t *out_category)
 {
     (void)user;
-    return zvp_bridge_shoot_category_read(out_category);
+    /* 与 runtime_step_mode_dial() 共用同一解析与兜底逻辑，避免二次复查把 ready 打回 0 (#156) */
+    zvp_shoot_state_t ss = {0};
+    zvp_bridge_read_shoot_state(&ss);
+    return mode_dial_resolve_category(&ss, out_category, NULL, NULL, NULL);
 }
 
 static bool mode_dial_read_pp(void *user, int *out_pp)
@@ -1184,16 +1261,29 @@ static void runtime_step_mode_dial(uint64_t now, bool *io_render_now)
     }
     zvp_mode_dial_env_t env = {.enabled = avail};
     zvp_shoot_state_t ss = {0};
+    bool bk_ok = false;
+    bool cat_mismatch = false;
+    uint8_t bk_cat = ZVP_DIAL_CATEGORY_UNKNOWN;
     if (avail) {
         zvp_bridge_read_shoot_state(&ss);
         env.interrupted = !ss.valid || ss.playback || ss.recording ||
                           zvp_capture_probe_movie_recording() ||
                           in->menu_visible || in->lut_drawer_open ||
-                          __atomic_load_n(&g_rt.power_off_seen, __ATOMIC_ACQUIRE);
-        uint8_t category;
-        if (zvp_bridge_shoot_category_read(&category) &&
-            ss.movie_mode == (category != ZVP_DIAL_CATEGORY_STILL)) {
-            env.category = category;
+                          zvp_runtime_is_power_quiescing();
+        uint8_t resolved_cat = ZVP_DIAL_CATEGORY_UNKNOWN;
+        if (mode_dial_resolve_category(&ss, &resolved_cat, &bk_ok, &cat_mismatch, &bk_cat)) {
+            env.category = resolved_cat;
+        }
+        if (ss.valid && (!bk_ok || cat_mismatch)) {
+            static uint8_t s_last_fb_sig = 0xFFu;
+            uint8_t fb_sig = (uint8_t)((bk_ok ? 1u : 0u) | (cat_mismatch ? 2u : 0u) |
+                                       ((bk_cat & 3u) << 2) | (ss.movie_mode ? 16u : 0u));
+            if (fb_sig != s_last_fb_sig) {
+                s_last_fb_sig = fb_sig;
+                zvp_logf("[mode_dial] category fallback: bk_ok=%d mismatch=%d bk_cat=%u mv=%d -> cat=%u",
+                         bk_ok ? 1 : 0, cat_mismatch ? 1 : 0, (unsigned)bk_cat,
+                         ss.movie_mode ? 1 : 0, (unsigned)env.category);
+            }
         }
         env.standby = !env.interrupted && !ss.camera_menu &&
                       env.category != ZVP_DIAL_CATEGORY_UNKNOWN;
@@ -1232,8 +1322,11 @@ static void runtime_step_mode_dial(uint64_t now, bool *io_render_now)
         static uint32_t s_ready_logs = 0u;
         if (s_ready_logs < 64u) {
             s_ready_logs++;
-            zvp_logf("[mode_dial] ready=%d en=%d avail=%d menu=%d pb=%d mv=%d rec=%d raw=%d gen=%u",
+            zvp_logf("[mode_dial] ready=%d en=%d avail=%d standby=%d intr=%d cat=%u bk_ok=%d "
+                     "mismatch=%d menu=%d pb=%d mv=%d rec=%d raw=%d gen=%u",
                      in->mode_dial_ready ? 1 : 0, enabled ? 1 : 0, avail ? 1 : 0,
+                     env.standby ? 1 : 0, env.interrupted ? 1 : 0, (unsigned)env.category,
+                     bk_ok ? 1 : 0, cat_mismatch ? 1 : 0,
                      ss.camera_menu ? 1 : 0, ss.playback ? 1 : 0, ss.movie_mode ? 1 : 0,
                      ss.recording ? 1 : 0, (int)g_rt.mode_dial.last_raw,
                      (unsigned)g_rt.mode_dial.generation);
@@ -1374,6 +1467,9 @@ static void load_prefs_and_apply(void)
     if (!prefs_is_valid_buf(&cfg, n)) {
         return;
     }
+#if ZVP_FEAT_HIRES
+    bool need_resave_prefs = false;
+#endif
 
     zvp_input_set_c1_mode(&g_rt.input,
                           (cfg.c1_mode == (uint8_t)ZVP_C1_MODE_LONG_PRESS)
@@ -1501,27 +1597,50 @@ static void load_prefs_and_apply(void)
 #if ZVP_FEAT_HIRES
     if (s_movie_boot_recovered) {
         /* 上次会话遗留未还原的录像 Backup：已回滚原厂值，本次不再自动套用 hires/opengate */
+        g_rt.hires_trial_armed = false;
+        g_rt.hires_trial_armed_ms = 0u;
         zvp_logf("[hires] boot recovery: keep hires/opengate OFF (prefs mode=%u og=%u ignored)",
                  (unsigned)cfg.hires_mode, (unsigned)cfg.opengate_mode);
-    } else {
-        if (cfg.version >= ZVP_PREFS_VERSION_V7 &&
-            cfg.hires_mode > (uint8_t)ZVP_HIRES_MODE_OFF &&
-            cfg.hires_mode < (uint8_t)ZVP_HIRES_MODE_COUNT) {
+    } else if (cfg.version >= ZVP_PREFS_VERSION_V7 &&
+               zvp_hires_trial_should_downgrade(cfg.hires_reserved[0],
+                                                cfg.hires_mode,
+                                                cfg.opengate_mode)) {
+        /* Issue #47：上次启用高采/OpenGate 试运行期内发生硬复位，本次自动降级为 OFF 避免开机自循环 */
+        g_rt.hires_trial_armed = false;
+        g_rt.hires_trial_armed_ms = 0u;
+        g_rt.hires.mode = ZVP_HIRES_MODE_OFF;
+        g_rt.opengate.mode = ZVP_OPENGATE_MODE_OFF;
+        zvp_logf("[hires] trial guard tripped: previous reset under hires=%u og=%u -> downgraded to OFF",
+                 (unsigned)cfg.hires_mode, (unsigned)cfg.opengate_mode);
+        need_resave_prefs = true;
+    } else if (cfg.version >= ZVP_PREFS_VERSION_V7) {
+        bool want_hires = (cfg.hires_mode > (uint8_t)ZVP_HIRES_MODE_OFF &&
+                           cfg.hires_mode < (uint8_t)ZVP_HIRES_MODE_COUNT);
+        zvp_opengate_mode_t og_mode = zvp_opengate_sanitize_mode(cfg.opengate_mode);
+        bool want_og = (og_mode != ZVP_OPENGATE_MODE_OFF);
+        if (want_hires || want_og) {
+            /* 写入硬件位点前先将试运行标志 fsync 落盘，防止硬复位进入死循环 (Issue #47) */
+            g_rt.hires_trial_armed = true;
+            g_rt.hires_trial_armed_ms = 0u;
+            cfg.hires_reserved[0] = ZVP_HIRES_TRIAL_FLAG_PENDING;
+            size_t wr_len = prefs_expected_size_for_version(cfg.version);
+            if (wr_len > 0u) {
+                (void)plat_bg_write_file(ZVP_PREFS_PATH, &cfg, wr_len);
+            }
+        }
+        if (want_hires) {
             int hrc = zvp_hires_set_mode(&g_rt.hires, (zvp_hires_mode_t)cfg.hires_mode);
             zvp_logf("[hires] restore prefs -> mode=%u rc=%d msg=%s",
                      (unsigned)cfg.hires_mode, hrc, g_rt.hires.status_msg);
         }
-        if (cfg.version >= ZVP_PREFS_VERSION_V7) {
-            zvp_opengate_mode_t og_mode = zvp_opengate_sanitize_mode(cfg.opengate_mode);
-            if (og_mode != ZVP_OPENGATE_MODE_OFF) {
-                int ogrc = zvp_opengate_set_mode(&g_rt.opengate, og_mode);
-                zvp_logf("[opengate] restore prefs -> mode=%u rc=%d msg=%s",
-                         (unsigned)og_mode, ogrc, g_rt.opengate.status_msg);
-            } else if (cfg.opengate_mode != (uint8_t)ZVP_OPENGATE_MODE_OFF) {
-                g_rt.opengate.mode = ZVP_OPENGATE_MODE_OFF;
-                zvp_logf("[opengate] legacy/invalid prefs mode=%u -> reset to OFF",
-                         (unsigned)cfg.opengate_mode);
-            }
+        if (want_og) {
+            int ogrc = zvp_opengate_set_mode(&g_rt.opengate, og_mode);
+            zvp_logf("[opengate] restore prefs -> mode=%u rc=%d msg=%s",
+                     (unsigned)og_mode, ogrc, g_rt.opengate.status_msg);
+        } else if (cfg.opengate_mode != (uint8_t)ZVP_OPENGATE_MODE_OFF) {
+            g_rt.opengate.mode = ZVP_OPENGATE_MODE_OFF;
+            zvp_logf("[opengate] legacy/invalid prefs mode=%u -> reset to OFF",
+                     (unsigned)cfg.opengate_mode);
         }
     }
 #endif
@@ -1677,8 +1796,8 @@ static void load_prefs_and_apply(void)
     }
 #endif
 #if ZVP_FEAT_HIRES
-    if (s_movie_boot_recovered) {
-        /* 固化 hires/opengate=OFF 与 skip_sq=0，避免下次开机按旧 prefs 重新套用 */
+    if (s_movie_boot_recovered || need_resave_prefs) {
+        /* 固化 hires/opengate=OFF 与 trial 标志清理，避免下次开机按旧 prefs 重新套用 */
         zvp_runtime_save_prefs();
     }
 #endif
@@ -1694,11 +1813,12 @@ int zvp_runtime_sync_palette(uint64_t now_ms, bool force)
         return 0;
     }
 #endif
-    if (!zvp_palette_is_neutral(&g_rt.palette)) {
-        if (g_rt.pal_last_base_sel != g_rt.lut.active_sel || !g_rt.lut.pal_override_active) {
-            g_rt.palette.dirty = true;
-        }
-    } else if (g_rt.lut.pal_override_active) {
+    if (zvp_palette_needs_resync(&g_rt.palette,
+                                 g_rt.lut.active_sel,
+                                 g_rt.pal_last_base_sel,
+                                 g_rt.lut.hook_installed,
+                                 g_rt.lut.pal_override_active,
+                                 force)) {
         g_rt.palette.dirty = true;
     }
 
@@ -1800,9 +1920,11 @@ static void rollback_state_on_gate_block(zvp_gate_status_t st,
 #if ZVP_FEAT_HIRES
         if (has_cfg && cfg.version >= ZVP_PREFS_VERSION_V7 &&
             (cfg.hires_mode != (uint8_t)ZVP_HIRES_MODE_OFF ||
-             cfg.opengate_mode != (uint8_t)ZVP_OPENGATE_MODE_OFF)) {
+             cfg.opengate_mode != (uint8_t)ZVP_OPENGATE_MODE_OFF ||
+             cfg.hires_reserved[0] != 0u)) {
             cfg.hires_mode = (uint8_t)ZVP_HIRES_MODE_OFF;
             cfg.opengate_mode = (uint8_t)ZVP_OPENGATE_MODE_OFF;
+            cfg.hires_reserved[0] = 0u;
             need_rewrite = true;
         }
 #endif
@@ -2108,6 +2230,11 @@ static void zvp_on_process_exit(void)
         return;
     }
     __atomic_store_n(&g_rt.shutting_down, true, __ATOMIC_RELEASE);
+#if ZVP_FEAT_HIRES
+    if (!g_rt.boot_tripped && g_rt.boot_evaluated && g_rt.plugin_active && g_rt.hires_trial_armed) {
+        zvp_runtime_clear_hires_trial("process_exit");
+    }
+#endif
     size_t mod_cnt = 0u;
     const zvp_module_t *const *mods = zvp_modules_get(&mod_cnt);
     for (size_t i = 0u; i < mod_cnt; ++i) {
@@ -2374,9 +2501,9 @@ static void format_resume_reasons(uint32_t mask, char *buf, size_t cap)
 }
 #endif
 
-/* 唤醒静默窗口：原厂 viewUnified2 / 音频子系统在唤醒后需要时间重建，
- * 窗口内只做纯内存/SHM 恢复，暂缓 preview get_stock/submit 与快门音 ADF 热重构 (Issue #152) */
-#define ZVP_WAKE_QUIET_MS        3000u
+/* 唤醒静默窗口：原厂 viewUnified2 / VPH / 音频子系统在唤醒后需要时间重建，
+ * 窗口内暂停 LUT/校色/预览与快门音热重构，窗口结束后按 LUT(+2.5s) -> Cal(+2.8s) -> Sound(+4.0s) 错峰恢复 (Issue #152) */
+#define ZVP_WAKE_QUIET_MS        2500u
 #define ZVP_WAKE_SOUND_EXTRA_MS  1500u
 
 static void trigger_visual_resume(const char *reason)
@@ -2844,6 +2971,16 @@ static void runtime_on_animate_at(uint64_t now)
         zvp_logf("开机看门狗已解除: 插件已稳定运行 %llums",
                  (unsigned long long)(now - g_rt.active_since_ms));
     }
+#if ZVP_FEAT_HIRES
+    /* Issue #47：高采/OpenGate 试运行熔断解除——必须在关菜单回到取景态持续稳定满 10 秒才清除 */
+    if (g_rt.hires_trial_armed && g_rt.guard_cleared && !zvp_runtime_is_power_quiescing()) {
+        if (g_rt.input.menu_visible || g_rt.hires_trial_armed_ms == 0u || now < g_rt.hires_trial_armed_ms) {
+            g_rt.hires_trial_armed_ms = now;
+        } else if ((now - g_rt.hires_trial_armed_ms) >= ZVP_HIRES_TRIAL_HEALTHY_MS) {
+            zvp_runtime_clear_hires_trial("stable_10s");
+        }
+    }
+#endif
 
     /* 输入定时器已在前面（拨盘推进之前）调用 zvp_input_tick 并分发动作 */
     bool mod_ui_refresh = false;
@@ -3005,8 +3142,40 @@ void zvp_runtime_ui_frame_tick(void)
         return;
     }
 
-    if (__atomic_load_n(&g_rt.power_off_seen, __ATOMIC_ACQUIRE)) {
-        /* 关机瞬态静默：通知注册模块、降回默认 30Hz 节奏并冻结轮询与日志 */
+    if (__atomic_load_n(&g_rt.suspend_active, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&g_rt.power_off_seen, __ATOMIC_ACQUIRE)) {
+        /* 兜底自愈：若 MprIf::Suspend 置位后系统经 STR/非按键事件唤醒或中途取消休眠，
+         * 未触发 UBbbSuspend(false) 时由时钟跳变 / UI 停顿 / 8s 存活超时自动解除挂起静默 */
+        uint64_t check_now = zvp_monotonic_ms();
+        bool woke = false;
+        int64_t ref_ms = 0;
+        bool is_boot = false;
+        if (read_str_ref_clock_ms(&ref_ms, &is_boot) &&
+            g_rt.has_wall_mono_diff && g_rt.wall_mono_is_boottime == is_boot) {
+            int64_t delta = (ref_ms - (int64_t)check_now) - g_rt.last_wall_mono_diff_ms;
+            if (delta < 0) delta = -delta;
+            if (delta > 1500LL) {
+                woke = true;
+            }
+        }
+        uint64_t enter_ms = __atomic_load_n(&g_rt.suspend_enter_ms, __ATOMIC_ACQUIRE);
+        if (!woke && g_rt.last_resume_check_ms != 0u && check_now > g_rt.last_resume_check_ms + 3000u) {
+            woke = true;
+        }
+        if (!woke && enter_ms != 0u && check_now >= enter_ms + 8000u) {
+            woke = true;
+        }
+        if (woke) {
+            __atomic_store_n(&g_rt.suspend_active, false, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_rt.suspend_enter_ms, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_rt.power_resume_ms, check_now, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&g_rt.power_resume_seq, 1u, __ATOMIC_ACQ_REL);
+        }
+    }
+
+    if (__atomic_load_n(&g_rt.power_off_seen, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&g_rt.suspend_active, __ATOMIC_ACQUIRE)) {
+        /* 关机/自动休眠瞬态静默：通知注册模块、降回默认 30Hz 节奏并冻结轮询与日志 */
         size_t mod_cnt = 0u;
         const zvp_module_t *const *mods = zvp_modules_get(&mod_cnt);
         for (size_t i = 0u; i < mod_cnt; ++i) {
@@ -3549,6 +3718,12 @@ static uint32_t dispatch_event_fast(const zvp_infra_input_event_t *ev, bool nati
         int16_t raw_x = ZVP_TOUCH_UNPACK_X(ev->w1);
         int16_t raw_y = ZVP_TOUCH_UNPACK_Y(ev->w1);
         bool is_down = (ev->w2 != 0u);
+        if (is_down && __atomic_exchange_n(&g_rt.suspend_active, false, __ATOMIC_ACQ_REL)) {
+            uint64_t tnow = zvp_monotonic_ms();
+            __atomic_store_n(&g_rt.suspend_enter_ms, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_rt.power_resume_ms, tnow, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&g_rt.power_resume_seq, 1u, __ATOMIC_ACQ_REL);
+        }
         bool was_down = g_rt.input.touch_pressed;
         static uint8_t s_last_native_mask = 0u;
         if (is_down && !was_down &&
@@ -3605,8 +3780,13 @@ static uint32_t dispatch_event_fast(const zvp_infra_input_event_t *ev, bool nati
 
     uint32_t keycode = ev->w0;
     uint64_t now = zvp_monotonic_ms();
-    if (zvp_input_step_power_state(&g_rt.power_off_seen, keycode, ev->w2)) {
-        g_rt.power_resume_ms = now;
+    bool pwr_woke = zvp_input_step_power_state(&g_rt.power_off_seen, keycode, ev->w2);
+    bool susp_woke = zvp_input_clear_suspend_on_input(&g_rt.suspend_active, keycode, ev->w2);
+    if (susp_woke) {
+        __atomic_store_n(&g_rt.suspend_enter_ms, 0u, __ATOMIC_RELEASE);
+    }
+    if (pwr_woke || susp_woke) {
+        __atomic_store_n(&g_rt.power_resume_ms, now, __ATOMIC_RELEASE);
         __atomic_add_fetch(&g_rt.power_resume_seq, 1u, __ATOMIC_ACQ_REL);
     }
     /* S2 快门全按按下 (0x15010030)：不拦截，仅异步触发自定义快门音 */
@@ -5005,22 +5185,30 @@ int _ZN17OBJAVBBCBASECLASS5VdfCh14getPanelAspectERN3VDF34VDF_PRM_DISP_GET_PANEL_
  * ========================================================================== */
 static void quiesce_share_on_suspend(const char *hook_name)
 {
-#if ZVP_FEAT_FILE_SHARE && !defined(ZVP_HOST_TEST)
+#if !defined(ZVP_HOST_TEST)
     if (!__atomic_load_n(&s_is_im_process, __ATOMIC_ACQUIRE) ||
         should_bypass_all() || !g_rt.plugin_active) {
         return;
     }
+#if ZVP_FEAT_WIFI_SHELL
+    if (zvp_wifi_shell_is_wifi_active(&g_rt.wifi_shell)) {
+        zvp_logf("[wifi_shell] suspend hook (%s): quiescing Wi-Fi before suspend",
+                 hook_name ? hook_name : "?");
+        zvp_wifi_shell_quiesce(&g_rt.wifi_shell);
+    }
+#endif
+#if ZVP_FEAT_FILE_SHARE
     bool need = (g_rt.share.state != ZVP_SHARE_OFF) ||
                 g_rt.share.desired_enabled ||
                 g_rt.share.busy ||
                 zvp_share_plat_is_wifi_active();
-    if (!need) {
-        return;
+    if (need) {
+        zvp_logf("[share] suspend hook (%s): quiescing active Wi-Fi before suspend",
+                 hook_name ? hook_name : "?");
+        zvp_share_plat_quiesce();
+        zvp_share_mark_quiesced(&g_rt.share);
     }
-    zvp_logf("[share] suspend hook (%s): quiescing active Wi-Fi before suspend",
-             hook_name ? hook_name : "?");
-    zvp_share_plat_quiesce();
-    zvp_share_mark_quiesced(&g_rt.share);
+#endif
 #else
     (void)hook_name;
 #endif
@@ -5039,10 +5227,30 @@ static void notify_power_suspend_state(bool entering)
         return;
     }
     if (entering) {
+#if ZVP_FEAT_CRAW
+        /* 休眠/OFF 前立即非阻塞停录 W0 DMA 并卸载 LIRO VTable 兜底，避免浅休眠残留导致镜头不收回或唤醒黑屏 */
+        if (g_rt.craw.liro_installed) {
+            g_rt.craw.usb_stream_active = false;
+            if (g_rt.craw.ops.phys_write) {
+                uint32_t zero_rec = 0u;
+                (void)g_rt.craw.ops.phys_write(
+                    ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, rec_state),
+                    &zero_rec, sizeof(zero_rec));
+            }
+            (void)zvp_craw_uninstall_liro(&g_rt.craw);
+        }
+#endif
+        __atomic_store_n(&g_rt.suspend_enter_ms, zvp_monotonic_ms(), __ATOMIC_RELEASE);
+        __atomic_store_n(&g_rt.suspend_active, true, __ATOMIC_RELEASE);
         __atomic_store_n(&s_saw_suspend_for_resume, true, __ATOMIC_RELEASE);
-    } else if (__atomic_exchange_n(&s_saw_suspend_for_resume, false, __ATOMIC_ACQ_REL)) {
-        /* 休眠唤醒必定通知色彩引擎等模块重刷硬件 SRAM（避免浅休眠 DRAM 未清零时漏刷 3D LUT） */
-        __atomic_add_fetch(&g_rt.power_resume_seq, 1u, __ATOMIC_ACQ_REL);
+    } else {
+        __atomic_store_n(&g_rt.suspend_active, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_rt.suspend_enter_ms, 0u, __ATOMIC_RELEASE);
+        if (__atomic_exchange_n(&s_saw_suspend_for_resume, false, __ATOMIC_ACQ_REL)) {
+            /* 休眠唤醒必定通知色彩引擎等模块重刷硬件 SRAM（避免浅休眠 DRAM 未清零时漏刷 3D LUT） */
+            __atomic_store_n(&g_rt.power_resume_ms, zvp_monotonic_ms(), __ATOMIC_RELEASE);
+            __atomic_add_fetch(&g_rt.power_resume_seq, 1u, __ATOMIC_ACQ_REL);
+        }
     }
 #else
     (void)entering;

@@ -229,15 +229,12 @@ void zvp_share_config_set_defaults(zvp_share_config_t *cfg)
     memset(cfg, 0, sizeof(*cfg));
     cfg->wifi_mode = ZVP_SHARE_WIFI_AP;
     cfg->ap_channel = 149u;
-    cfg->localsend_enabled = 1u;
-    cfg->localsend_https = 1u;
     cfg->ftp_enabled = 0u;
     cfg->ftp_auto_push = 0u;
     cfg->ftp_include_raw = 0u;
     cfg->http_port = ZVP_SHARE_DEFAULT_HTTP_PORT;
     snprintf(cfg->ap_ssid, sizeof(cfg->ap_ssid), "ZVE10-Share");
     snprintf(cfg->ap_pass, sizeof(cfg->ap_pass), "12345678");
-    snprintf(cfg->localsend_alias, sizeof(cfg->localsend_alias), "Sony-ZVE10");
     snprintf(cfg->ftp_remote_dir, sizeof(cfg->ftp_remote_dir), "/DCIM");
 }
 
@@ -300,12 +297,6 @@ int zvp_share_config_parse_ini(zvp_share_config_t *cfg, const char *ini_text, si
             copy_sanitized_line(tmp.sta_ssid, sizeof(tmp.sta_ssid), val);
         } else if (strcmp(key, "sta_pass") == 0) {
             copy_sanitized_line(tmp.sta_pass, sizeof(tmp.sta_pass), val);
-        } else if (strcmp(key, "localsend_enabled") == 0) {
-            tmp.localsend_enabled = (atoi(val) != 0) ? 1u : 0u;
-        } else if (strcmp(key, "localsend_https") == 0) {
-            tmp.localsend_https = (atoi(val) != 0) ? 1u : 0u;
-        } else if (strcmp(key, "localsend_alias") == 0) {
-            if (val[0]) copy_sanitized_line(tmp.localsend_alias, sizeof(tmp.localsend_alias), val);
         } else if (strcmp(key, "ftp_enabled") == 0) {
             tmp.ftp_enabled = (atoi(val) != 0) ? 1u : 0u;
         } else if (strcmp(key, "ftp_auto_push") == 0) {
@@ -340,9 +331,6 @@ int zvp_share_config_format_ini(const zvp_share_config_t *cfg, char *out_buf, si
         "sta_ssid=%s\n"
         "sta_pass=%s\n"
         "http_port=%u\n"
-        "localsend_enabled=%u\n"
-        "localsend_https=%u\n"
-        "localsend_alias=%s\n"
         "ftp_enabled=%u\n"
         "ftp_auto_push=%u\n"
         "ftp_include_raw=%u\n"
@@ -357,9 +345,6 @@ int zvp_share_config_format_ini(const zvp_share_config_t *cfg, char *out_buf, si
         cfg->sta_ssid,
         cfg->sta_pass,
         (unsigned)cfg->http_port,
-        (unsigned)cfg->localsend_enabled,
-        (unsigned)cfg->localsend_https,
-        cfg->localsend_alias,
         (unsigned)cfg->ftp_enabled,
         (unsigned)cfg->ftp_auto_push,
         (unsigned)cfg->ftp_include_raw,
@@ -471,16 +456,10 @@ void zvp_share_complete_async(zvp_share_ctx_t *ctx, bool enable, int rc,
         if (ctx->ops.ftp_stop) {
             ctx->ops.ftp_stop();
         }
-        if (ctx->ops.ls_stop) {
-            ctx->ops.ls_stop();
-        }
         if (ctx->ops.http_stop) {
             ctx->ops.http_stop();
         }
         ctx->http_running = false;
-        ctx->ls_running = false;
-        ctx->ls_peer_count = 0u;
-        memset(ctx->ls_peers, 0, sizeof(ctx->ls_peers));
         ctx->ftp_uploading = false;
         ctx->ftp_queued = 0u;
         ctx->ftp_cur_file[0] = '\0';
@@ -509,14 +488,10 @@ void zvp_share_complete_async(zvp_share_ctx_t *ctx, bool enable, int rc,
         if (ctx->ops.ftp_stop) {
             ctx->ops.ftp_stop();
         }
-        if (ctx->ops.ls_stop) {
-            ctx->ops.ls_stop();
-        }
         if (ctx->ops.http_stop) {
             ctx->ops.http_stop();
         }
         ctx->http_running = false;
-        ctx->ls_running = false;
         ctx->desired_enabled = false;
         ctx->active_ip[0] = '\0';
         ctx->active_ssid[0] = '\0';
@@ -538,11 +513,6 @@ void zvp_share_complete_async(zvp_share_ctx_t *ctx, bool enable, int rc,
     if (ctx->ops.http_start) {
         uint16_t port = ctx->cfg.http_port ? ctx->cfg.http_port : ZVP_SHARE_DEFAULT_HTTP_PORT;
         ctx->http_running = (ctx->ops.http_start(ctx, port) == 0);
-    }
-    if (ctx->cfg.localsend_enabled && ctx->ops.ls_start) {
-        ctx->ls_running = (ctx->ops.ls_start(ctx) == 0);
-    } else {
-        ctx->ls_running = false;
     }
     if (ctx->ops.ftp_start) {
         (void)ctx->ops.ftp_start(ctx);
@@ -643,18 +613,10 @@ int zvp_share_full_reset(zvp_share_ctx_t *ctx)
     if (ctx->ops.ftp_stop) {
         ctx->ops.ftp_stop();
     }
-    if (ctx->ops.ls_stop) {
-        ctx->ops.ls_stop();
-    }
     if (ctx->ops.http_stop) {
         ctx->ops.http_stop();
     }
     ctx->http_running = false;
-    ctx->ls_running = false;
-    ctx->ls_tx_count = 0u;
-    ctx->ls_rx_count = 0u;
-    ctx->ls_peer_count = 0u;
-    memset(ctx->ls_peers, 0, sizeof(ctx->ls_peers));
     ctx->ftp_uploading = false;
     ctx->ftp_queued = 0u;
     ctx->ftp_sent_ok = 0u;
@@ -691,8 +653,6 @@ void zvp_share_mark_quiesced(zvp_share_ctx_t *ctx)
     ctx->http_running = false;
     ctx->http_active_reqs = 0u;
     ctx->http_last_kbps = 0u;
-    ctx->ls_running = false;
-    ctx->ls_peer_count = 0u;
     ctx->ftp_uploading = false;
     ctx->ftp_queued = 0u;
     ctx->ftp_last_kbps = 0u;
@@ -1125,10 +1085,8 @@ size_t zvp_share_build_config_json(const zvp_share_ctx_t *ctx, char *out_buf, si
     size_t pos = (size_t)snprintf(
         out_buf, cap,
         "{\"wifi_mode\":%u,\"ap_channel\":%u,\"http_port\":%u,"
-        "\"localsend_enabled\":%u,\"localsend_https\":%u,"
         "\"ftp_enabled\":%u,\"ftp_auto_push\":%u,\"ftp_include_raw\":%u,\"ap_ssid\":",
         (unsigned)c->wifi_mode, (unsigned)c->ap_channel, (unsigned)c->http_port,
-        (unsigned)c->localsend_enabled, (unsigned)c->localsend_https,
         (unsigned)c->ftp_enabled, (unsigned)c->ftp_auto_push, (unsigned)c->ftp_include_raw);
     pos = append_json_str(out_buf, cap, pos, c->ap_ssid);
     pos += (size_t)snprintf(out_buf + pos, cap - pos, ",\"ap_pass\":");
@@ -1137,8 +1095,6 @@ size_t zvp_share_build_config_json(const zvp_share_ctx_t *ctx, char *out_buf, si
     pos = append_json_str(out_buf, cap, pos, c->sta_ssid);
     pos += (size_t)snprintf(out_buf + pos, cap - pos, ",\"sta_pass\":");
     pos = append_json_str(out_buf, cap, pos, c->sta_pass);
-    pos += (size_t)snprintf(out_buf + pos, cap - pos, ",\"localsend_alias\":");
-    pos = append_json_str(out_buf, cap, pos, c->localsend_alias);
     pos += (size_t)snprintf(out_buf + pos, cap - pos, ",\"ftp_url\":");
     pos = append_json_str(out_buf, cap, pos, c->ftp_url);
     pos += (size_t)snprintf(out_buf + pos, cap - pos, ",\"ftp_user\":");
@@ -1210,8 +1166,6 @@ int zvp_share_apply_config_json(zvp_share_ctx_t *ctx, const char *json, size_t l
             tmp.ap_channel = (uint8_t)iv;
         }
     }
-    if (extract_json_int_field(json, len, "localsend_enabled", &iv)) tmp.localsend_enabled = iv ? 1u : 0u;
-    if (extract_json_int_field(json, len, "localsend_https", &iv)) tmp.localsend_https = iv ? 1u : 0u;
     if (extract_json_int_field(json, len, "ftp_enabled", &iv)) tmp.ftp_enabled = iv ? 1u : 0u;
     if (extract_json_int_field(json, len, "ftp_auto_push", &iv)) tmp.ftp_auto_push = iv ? 1u : 0u;
     if (extract_json_int_field(json, len, "ftp_include_raw", &iv)) tmp.ftp_include_raw = iv ? 1u : 0u;
@@ -1227,9 +1181,6 @@ int zvp_share_apply_config_json(zvp_share_ctx_t *ctx, const char *json, size_t l
     }
     if (extract_json_str_field(json, len, "sta_pass", sval, sizeof(sval))) {
         copy_sanitized_line(tmp.sta_pass, sizeof(tmp.sta_pass), sval);
-    }
-    if (extract_json_str_field(json, len, "localsend_alias", sval, sizeof(sval)) && sval[0]) {
-        copy_sanitized_line(tmp.localsend_alias, sizeof(tmp.localsend_alias), sval);
     }
     if (extract_json_str_field(json, len, "ftp_url", sval, sizeof(sval))) {
         copy_sanitized_line(tmp.ftp_url, sizeof(tmp.ftp_url), sval);
@@ -1398,8 +1349,6 @@ size_t zvp_share_build_status_json(const zvp_share_ctx_t *ctx, char *out_buf, si
         "{\"state\":%d,\"wifi_mode\":%u,\"channel\":%u,\"http_port\":%u,"
         "\"http_running\":%s,\"http_kbps\":%u,\"http_active\":%u,\"http_bytes\":%llu,"
         "\"media_total\":%u,\"media_jpg\":%u,\"media_arw\":%u,\"media_mp4\":%u,"
-        "\"localsend_enabled\":%u,\"localsend_running\":%s,\"localsend_peers\":%u,"
-        "\"localsend_tx\":%u,\"localsend_rx\":%u,"
         "\"ftp_enabled\":%u,\"ftp_auto\":%u,\"ftp_kbps\":%u,"
         "\"ip\":",
         (int)ctx->state,
@@ -1414,11 +1363,6 @@ size_t zvp_share_build_status_json(const zvp_share_ctx_t *ctx, char *out_buf, si
         (unsigned)ctx->media_jpg_count,
         (unsigned)ctx->media_arw_count,
         (unsigned)ctx->media_mp4_count,
-        (unsigned)ctx->cfg.localsend_enabled,
-        ctx->ls_running ? "true" : "false",
-        (unsigned)ctx->ls_peer_count,
-        (unsigned)ctx->ls_tx_count,
-        (unsigned)ctx->ls_rx_count,
         (unsigned)ctx->cfg.ftp_enabled,
         (unsigned)ctx->cfg.ftp_auto_push,
         (unsigned)ctx->ftp_last_kbps);
@@ -1432,159 +1376,6 @@ size_t zvp_share_build_status_json(const zvp_share_ctx_t *ctx, char *out_buf, si
         out_buf[pos] = '\0';
     }
     return pos;
-}
-
-void zvp_share_localsend_fingerprint(const zvp_share_ctx_t *ctx, char *out_buf, size_t cap)
-{
-    if (!out_buf || cap == 0u) return;
-    const char *ip = (ctx && ctx->active_ip[0]) ? ctx->active_ip : "0.0.0.0";
-    uint16_t port = (ctx && ctx->cfg.http_port) ? ctx->cfg.http_port : ZVP_SHARE_DEFAULT_HTTP_PORT;
-    snprintf(out_buf, cap, "zve10-%s-%u", ip, (unsigned)port);
-}
-
-static size_t build_localsend_json_common(const zvp_share_ctx_t *ctx, bool include_announce,
-                                          bool is_announce, char *out_buf, size_t cap)
-{
-    if (!ctx || !out_buf || cap < 180u) return 0u;
-    const char *alias = ctx->cfg.localsend_alias[0] ? ctx->cfg.localsend_alias : "Sony-ZVE10";
-    uint16_t port = ctx->cfg.http_port ? ctx->cfg.http_port : ZVP_SHARE_DEFAULT_HTTP_PORT;
-    char fp[64];
-    zvp_share_localsend_fingerprint(ctx, fp, sizeof(fp));
-
-    size_t pos = (size_t)snprintf(out_buf, cap, "{\"alias\":");
-    pos = append_json_str(out_buf, cap, pos, alias);
-    pos += (size_t)snprintf(out_buf + pos, cap - pos,
-                            ",\"version\":\"2.0\",\"deviceModel\":\"ILCE-ZV-E10\","
-                            "\"deviceType\":\"headless\",\"fingerprint\":");
-    pos = append_json_str(out_buf, cap, pos, fp);
-    if (include_announce) {
-        pos += (size_t)snprintf(
-            out_buf + pos, cap - pos,
-            ",\"port\":%u,\"protocol\":\"http\",\"download\":true,\"announce\":%s}",
-            (unsigned)port, is_announce ? "true" : "false");
-    } else {
-        pos += (size_t)snprintf(
-            out_buf + pos, cap - pos,
-            ",\"port\":%u,\"protocol\":\"http\",\"download\":true}",
-            (unsigned)port);
-    }
-    return (pos < cap) ? pos : 0u;
-}
-
-size_t zvp_share_build_localsend_info_json(const zvp_share_ctx_t *ctx, char *out_buf, size_t cap)
-{
-    return build_localsend_json_common(ctx, false, false, out_buf, cap);
-}
-
-size_t zvp_share_build_localsend_announce_json(const zvp_share_ctx_t *ctx, bool is_announce,
-                                               char *out_buf, size_t cap)
-{
-    return build_localsend_json_common(ctx, true, is_announce, out_buf, cap);
-}
-
-static bool extract_json_bool_field(const char *json, size_t len, const char *key, bool *out_val)
-{
-    if (!json || !key || !out_val) return false;
-    char pat[48];
-    int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
-    if (pn <= 0 || (size_t)pn >= len) return false;
-    const char *p = json;
-    const char *end = json + len;
-    while (p + pn < end) {
-        if (memcmp(p, pat, (size_t)pn) == 0) {
-            const char *q = p + pn;
-            while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) q++;
-            if (q >= end || *q != ':') { p += pn; continue; }
-            q++;
-            while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) q++;
-            if (q + 4 <= end && memcmp(q, "true", 4) == 0) { *out_val = true; return true; }
-            if (q + 5 <= end && memcmp(q, "false", 5) == 0) { *out_val = false; return true; }
-            return false;
-        }
-        p++;
-    }
-    return false;
-}
-
-bool zvp_share_parse_localsend_peer(const char *json, size_t len, const char *src_ip,
-                                    uint64_t now_ms, zvp_share_ls_peer_t *out_peer,
-                                    bool *out_is_announce)
-{
-    if (!json || len < 8u || !out_peer) return false;
-    char fp[64] = { 0 };
-    char alias[36] = { 0 };
-    char proto[16] = { 0 };
-    int port = 0;
-    bool is_ann = false;
-
-    if (!extract_json_str_field(json, len, "fingerprint", fp, sizeof(fp)) || !fp[0]) {
-        return false;
-    }
-    (void)extract_json_str_field(json, len, "alias", alias, sizeof(alias));
-    (void)extract_json_str_field(json, len, "protocol", proto, sizeof(proto));
-    (void)extract_json_int_field(json, len, "port", &port);
-    if (!extract_json_bool_field(json, len, "announce", &is_ann)) {
-        is_ann = false;
-    }
-
-    memset(out_peer, 0, sizeof(*out_peer));
-    snprintf(out_peer->fingerprint, sizeof(out_peer->fingerprint), "%s", fp);
-    snprintf(out_peer->alias, sizeof(out_peer->alias), "%s", alias[0] ? alias : "Peer");
-    snprintf(out_peer->ip, sizeof(out_peer->ip), "%s", (src_ip && src_ip[0]) ? src_ip : "");
-    out_peer->port = (port > 0 && port <= 65535) ? (uint16_t)port : ZVP_SHARE_LS_PORT;
-    out_peer->https = (strcmp(proto, "https") == 0) ? 1u : 0u;
-    out_peer->valid = 1u;
-    out_peer->last_seen_ms = now_ms;
-    if (out_is_announce) *out_is_announce = is_ann;
-    return true;
-}
-
-void zvp_share_upsert_localsend_peer(zvp_share_ctx_t *ctx, const zvp_share_ls_peer_t *peer)
-{
-    if (!ctx || !peer || !peer->valid || !peer->fingerprint[0]) return;
-    /* 1. 优先按 fingerprint 更新既有在线记录 */
-    for (uint32_t i = 0u; i < ZVP_SHARE_LS_MAX_PEERS; ++i) {
-        if (ctx->ls_peers[i].valid &&
-            strcmp(ctx->ls_peers[i].fingerprint, peer->fingerprint) == 0) {
-            ctx->ls_peers[i] = *peer;
-            return;
-        }
-    }
-    /* 2. 寻找空槽或替换最旧记录 */
-    uint32_t victim = 0u;
-    uint64_t oldest_ms = UINT64_MAX;
-    for (uint32_t i = 0u; i < ZVP_SHARE_LS_MAX_PEERS; ++i) {
-        if (!ctx->ls_peers[i].valid) {
-            ctx->ls_peers[i] = *peer;
-            ctx->ls_peer_count++;
-            return;
-        }
-        if (ctx->ls_peers[i].last_seen_ms < oldest_ms) {
-            oldest_ms = ctx->ls_peers[i].last_seen_ms;
-            victim = i;
-        }
-    }
-    ctx->ls_peers[victim] = *peer;
-}
-
-int zvp_share_toggle_localsend(zvp_share_ctx_t *ctx)
-{
-    if (!ctx) return -1;
-    ctx->cfg.localsend_enabled = ctx->cfg.localsend_enabled ? 0u : 1u;
-    ctx->config_dirty = true;
-    (void)zvp_share_save_config(ctx);
-    /* 运行态热启停 UDP 53317 组播发现 */
-    if (ctx->state == ZVP_SHARE_READY) {
-        if (ctx->cfg.localsend_enabled && ctx->ops.ls_start) {
-            ctx->ls_running = (ctx->ops.ls_start(ctx) == 0);
-        } else if (!ctx->cfg.localsend_enabled && ctx->ops.ls_stop) {
-            ctx->ops.ls_stop();
-            ctx->ls_running = false;
-            ctx->ls_peer_count = 0u;
-            memset(ctx->ls_peers, 0, sizeof(ctx->ls_peers));
-        }
-    }
-    return 0;
 }
 
 static int cmp_ap_rssi_desc(const void *a, const void *b)

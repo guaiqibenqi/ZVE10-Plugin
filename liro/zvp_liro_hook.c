@@ -125,6 +125,11 @@ void zvp_spy_camaif_s4(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
     if (s->rec_state != 0u) {
         d->rec_aif_calls++;
         d->rec_last_dfecore_this = r0;
+        if (s->mode == ZVP_CRAW_LIRO_RAW_W0) {
+            /* RAW_W0 稳态热路径跳过重型 DFECore/W1 MMIO 扫描，避免抢占 CamCore 时序 */
+            mem_barrier();
+            return;
+        }
         if (d->rec_dfe_main_calls == 0u) {
             const volatile uint32_t *ad = (const volatile uint32_t *)0x641FDD34u;
             uint32_t wp_cur = ad[0x44u / 4u];
@@ -151,7 +156,7 @@ void zvp_spy_camaif_s4(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
                 if (s->rec_state != 0u || d->dfe_port8_rec_valid == 0u) {
                     copy_mmio32(d->dfe_port8_regs, reg_va, 20u);
                     d->dfe_port8_sub_ch = (hw_base & 0xFFFF0000u) | ch;
-                    if (s->rec_state != 0u) {
+    if (s->rec_state != 0u) {
                         d->dfe_port8_rec_valid = 1u;
                         for (uint32_t c = 0; c < 8u; ++c) {
                             uint32_t cv = hw_base + 0x200u + (c << 7);
@@ -595,6 +600,9 @@ static void w0_raw_disarm(zvp_craw_shm_t *s, zvp_craw_dbg_t *d) {
             *(volatile uint32_t *)0xF30023B8u = d->dcv_raw_backup[4];
             *(volatile uint32_t *)0xF30023BCu = d->dcv_raw_backup[5];
             *(volatile uint32_t *)0xF3002380u = d->w0_raw_backup[9];
+            if (d->aif_bus_rec_arm[0] != 0u) {
+                *(volatile uint32_t *)0xF2804114u = d->aif_bus_rec_arm[0];
+            }
             mem_barrier();
         }
         d->dfe_ch_pa[3] = 0u;
@@ -617,11 +625,12 @@ static void w0_raw_rec_service(zvp_craw_shm_t *s, zvp_craw_dbg_t *d, uint32_t al
         s->ring_base_pa == 0u || s->slot_count <= 1u) {
         return;
     }
-    const uint32_t w_px = 2016u;
-    const uint32_t h_px = 1134u;
+    const uint32_t use_og = (s->flags & ZVP_CRAW_FLAG_W0_OPENGATE) ? 1u : 0u;
+    const uint32_t w_px = use_og ? ZVP_CRAW_W0_OG_W : ZVP_CRAW_W0_HD_W;
+    const uint32_t h_px = use_og ? ZVP_CRAW_W0_OG_H : ZVP_CRAW_W0_HD_H;
     const uint32_t use_uncomp = (s->flags & (1u << 18)) ? 1u : 0u;
     const uint32_t wb = use_uncomp ? (w_px * 2u) : w_px;     /* 2016 B (cRAW) or 4032 B (uncomp) */
-    const uint32_t frame_bytes = wb * h_px;                  /* 2,286,144 B or 4,572,288 B */
+    const uint32_t frame_bytes = wb * h_px;                  /* 16:9 或 3:2 片门 */
     if (s->frame_stride < frame_bytes) {
         return;
     }
@@ -629,6 +638,8 @@ static void w0_raw_rec_service(zvp_craw_shm_t *s, zvp_craw_dbg_t *d, uint32_t al
 
     /* Stage 0 -> 1: 确认 CamCore 已上电 (TOP0 >= 0x100) 再碰寄存器 */
     if (d->dfe_ch_pa[5] < 2u) {
+        dcache_inv_mva(&s->flags);
+        dcache_inv_mva(&s->frame_stride);
         uint32_t top0 = *(const volatile uint32_t *)0xF3000000u;
         if ((top0 & 0x3F00u) == 0u) {
             return;
@@ -644,7 +655,7 @@ static void w0_raw_rec_service(zvp_craw_shm_t *s, zvp_craw_dbg_t *d, uint32_t al
         uint32_t frame_skip = stride - frame_bytes;
         uint32_t total_ring = stride * nslots;
         uint32_t v_wrap = (uint32_t)((int32_t)frame_skip - (int32_t)total_ring);
-        uint32_t v_blks = 71441u; /* (2016 * 1134) / 32 - 1 = 0x11711 */
+        uint32_t v_blks = use_og ? ZVP_CRAW_W0_OG_VBLKS : ZVP_CRAW_W0_HD_VBLKS;
 
         /* 备份现场寄存器 (存入 DBG 预留备份数组, 零 ABI 偏移变更) */
         d->w0_raw_backup[0]  = top0;
@@ -671,6 +682,7 @@ static void w0_raw_rec_service(zvp_craw_shm_t *s, zvp_craw_dbg_t *d, uint32_t al
         d->dcv_raw_backup[9] = *(const volatile uint32_t *)0xF3010434u;
         d->dcv_raw_backup[10] = *(const volatile uint32_t *)0xF3000118u;
         d->dcv_raw_backup[11] = *(const volatile uint32_t *)0xF3000178u;
+        d->aif_bus_rec_arm[0] = *(const volatile uint32_t *)0xF2804114u;
 
         /* 1) 停并软复位 W0 (清除可能遗留的 BUSY) */
         w0[0x00u / 4u] = 2u;
@@ -680,10 +692,11 @@ static void w0_raw_rec_service(zvp_craw_shm_t *s, zvp_craw_dbg_t *d, uint32_t al
             if ((w0[0x04u / 4u] & 0x80000000u) == 0u) break;
         }
 
-        /* 2) RdcW0 配置: 默认 case 2 硬件 cRAW (1.0 B/px); flags bit18 回退无压旁路 (2.0 B/px) */
+        /* 2) RdcW0 配置: 无论 cRAW 还是无压旁路均须先开 0xF3000118/178 RdcW0 时钟再碰 0xF3010xxx */
+        *(volatile uint32_t *)0xF3000118u = d->dcv_raw_backup[10] | 0x18u;
+        *(volatile uint32_t *)0xF3000178u = d->dcv_raw_backup[11] | 0x18u;
+        mem_barrier();
         if (!use_uncomp) {
-            *(volatile uint32_t *)0xF3000118u = d->dcv_raw_backup[10] | 0x18u;
-            *(volatile uint32_t *)0xF3000178u = d->dcv_raw_backup[11] | 0x18u;
             *(volatile uint32_t *)0xF301000Cu = 1u;
             *(volatile uint32_t *)0xF301040Cu = 0u;
             *(volatile uint32_t *)0xF3010400u = 0u;
@@ -716,12 +729,21 @@ static void w0_raw_rec_service(zvp_craw_shm_t *s, zvp_craw_dbg_t *d, uint32_t al
         w0[0x3Cu / 4u] = 0xFFFFu;
         mem_barrier();
 
-        /* 4) 上游使能 + HEAD0 bit0 置位 + 启动 W0 GO=3 */
-        *(volatile uint32_t *)0xF3000C04u = 0u;
-        *(volatile uint32_t *)0xF3000C10u = 1u;
+        /* 3b) 提升 W0 外部总线 QoS (0xF2804114) 为实时最高优先级 (0x40000470, 同 W2/R1)，
+         *     消除 DDR 仲裁抢占导致的 >36us 反压 -> IIF FIFO 溢出 (0xF312047C) -> 0x20a 重建 */
+        if ((s->flags & (1u << 30)) == 0u) {
+            *(volatile uint32_t *)0xF2804114u = 0x40000470u;
+            mem_barrier();
+        }
+
+        /* 4) 上游使能 + HEAD0 bit0 置位 + 启动 W0 GO=3 (保留 0xF3000038 原厂高/低位如 0x10101) */
+        if ((s->flags & (1u << 19)) == 0u) {
+            *(volatile uint32_t *)0xF3000C04u = 0u;
+            *(volatile uint32_t *)0xF3000C10u = 1u;
+        }
         *(volatile uint32_t *)0xF3000008u = 0x18u;
         *(volatile uint32_t *)0xF3000000u = 0x18u;
-        *(volatile uint32_t *)0xF3000038u = 0x100u;
+        *(volatile uint32_t *)0xF3000038u = d->w0_raw_backup[2] | 0x100u;
         *(volatile uint32_t *)0xF3000478u = d->w0_raw_backup[3] | 1u;
         mem_barrier();
         w0[0x00u / 4u] = 3u;
@@ -742,9 +764,13 @@ static void w0_raw_rec_service(zvp_craw_shm_t *s, zvp_craw_dbg_t *d, uint32_t al
         d->dfe_ch_pa[3] = 0x5730u;
         d->dfe_ch_pa[4] = 2u;
         d->dfe_ch_pa[5] = 2u;
+        d->dfe_ch_pa[6] = 0u;
         d->dfe_ch_pa[7] = 0xFFFFFFFFu;
         d->rec_w0_cur_pa = s->ring_base_pa;
         d->rec_w0_done_cnt = 0u;
+        d->v18_ctrl_s23_calls = 0u;
+        d->v18_ctrl_s23_r2 = 0u;
+        d->v18_ctrl_s23_r3 = 0u;
         d->rec_w0_state = 2u;
         d->rec_w0_arm_cnt++;
         dcache_clean_mva(&s->target_w);
@@ -753,11 +779,23 @@ static void w0_raw_rec_service(zvp_craw_shm_t *s, zvp_craw_dbg_t *d, uint32_t al
         return;
     }
 
-    /* Stage 2 运行态 (200Hz 高频调用): 保活 HEAD0 bit0=1 (消除 10ms 轮询丢帧!) */
-    uint32_t h478 = *(const volatile uint32_t *)0xF3000478u;
-    if ((h478 & 1u) == 0u) {
-        *(volatile uint32_t *)0xF3000478u = h478 | 1u;
-        mem_barrier();
+    /* Stage 2 运行态 (240Hz): 正常由 CamHead::slot[4] 同步置位 0xF3000478 bit0；
+     * 仅在未命中 CamHead::slot[4] 同步钩子时由 dfe_main 兜底保活。 */
+    if ((s->flags & ((1u << 20) | (1u << 22))) == 0u && d->v18_ctrl_s23_calls == 0u) {
+        uint32_t h478 = *(const volatile uint32_t *)0xF3000478u;
+        if ((h478 & 1u) == 0u) {
+            uint32_t delay_ticks = (s->flags >> 24) & 0xFu;
+            if (d->dfe_ch_pa[6] >= delay_ticks) {
+                *(volatile uint32_t *)0xF3000478u = h478 | 1u;
+                d->rec_w0_err_cnt++;
+                d->dfe_ch_pa[6] = 0u;
+                mem_barrier();
+            } else {
+                d->dfe_ch_pa[6]++;
+            }
+        } else {
+            d->dfe_ch_pa[6] = 0u;
+        }
     }
 
     uint32_t cu = w0[0x10u / 4u];
@@ -808,6 +846,13 @@ static void w0_raw_rec_service(zvp_craw_shm_t *s, zvp_craw_dbg_t *d, uint32_t al
         }
         d->dfe_ch_pa[7] = hw_slot;
         d->rec_w0_cur_pa = base + hw_slot * stride;
+        if ((s->flags & (1u << 22)) != 0u) {
+            uint32_t h478 = *(const volatile uint32_t *)0xF3000478u;
+            if ((h478 & 1u) == 0u) {
+                *(volatile uint32_t *)0xF3000478u = h478 | 1u;
+                d->rec_w0_err_cnt++;
+            }
+        }
         dcache_clean_mva(&s->write_seq);
         mem_barrier();
     }
@@ -1343,12 +1388,17 @@ void zvp_spy_dfe_rdc_s10(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3,
     zvp_craw_dbg_t *d = DBG;
     ensure_dbg_init(d);
     s->dfe_rdc_calls++;
-    /* 93Hz Enable 侧轻量协同保活 HEAD0 bit0=1，与 Disable(96Hz) 合计 ~189Hz 零丢帧 */
+    /* RAW_W0 稳态热路径: 由 CamHead::slot[4] 同步保活 HEAD0 bit0，Enable 侧仅计数 */
     if (s->mode == ZVP_CRAW_LIRO_RAW_W0 && d->dfe_ch_pa[3] == 0x5730u && d->dfe_ch_pa[5] >= 2u) {
-        uint32_t h478 = *(const volatile uint32_t *)0xF3000478u;
-        if ((h478 & 1u) == 0u) {
-            *(volatile uint32_t *)0xF3000478u = h478 | 1u;
+        if (s->rec_state != 0u) {
+            d->rec_dfe_rdc_calls++;
+            if (r0 >= 0x60000000u && r0 < 0x80000000u) {
+                uint32_t port = *(const volatile uint32_t *)(r0 + 0x20u);
+                if (port < 8u) d->camaif_port_hits[port]++;
+                if (port < 16u) d->rec_port_hits[port]++;
+            }
             mem_barrier();
+            return;
         }
     }
     s->dfe_rdc_enc = r0;
@@ -1363,7 +1413,7 @@ void zvp_spy_dfe_rdc_s10(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3,
         if (port < 8u) {
             d->camaif_port_hits[port]++;
             d->v18_aif_en_lr[port] = caller_lr;
-            if (s->rec_state != 0u) {
+    if (s->rec_state != 0u) {
                 d->v18_aif_en_rec_lr[port] = caller_lr;
                 if (port == 4u && d->v18_rec_camdev_regs[0] == 0u) {
                     snap_cam_ctrl(d->v18_rec_camdev_regs);
@@ -1411,6 +1461,13 @@ void zvp_spy_dfe_rdc_cfg(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
     zvp_craw_dbg_t *d = DBG;
     ensure_dbg_init(d);
     s->dfe_rdc2_calls++;
+    if (s->mode == ZVP_CRAW_LIRO_RAW_W0 && s->rec_state != 0u &&
+        d->dfe_ch_pa[3] == 0x5730u && d->dfe_ch_pa[5] >= 2u) {
+        /* RAW_W0 稳态热路径: 由 CamHead::slot[4] 同步保活 HEAD0 bit0，Disable 侧仅轻量计数 */
+        d->rec_dfe_rdc2_calls++;
+        mem_barrier();
+        return;
+    }
     if (s->rec_state != 0u) {
         d->rec_dfe_rdc2_calls++;
         if (r0 >= 0x60000000u && r0 < 0x80000000u) {
@@ -1440,7 +1497,7 @@ void zvp_spy_dfe_rdc_cfg(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
             s->last_ring_pa_written = d->w0_at_dis[4]; /* +0x10 = cuAdrs */
         }
     } else if (r0 == 0x6413793Cu) { /* port 4: W1 */
-        if (s->rec_state != 0u) {
+    if (s->rec_state != 0u) {
             copy_mmio32(d->w1_at_rec, 0xF3002400u, 16u);
             d->w1_at_rec_valid = 1u;
 #if ZVP_W1_TAKEOVER
@@ -1452,7 +1509,7 @@ void zvp_spy_dfe_rdc_cfg(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
             copy_mmio32(d->w1_at_idle, 0xF3002400u, 16u);
         }
     } else if (r0 == 0x6413796Cu) { /* port 5: W2 */
-        if (s->rec_state != 0u) {
+    if (s->rec_state != 0u) {
             copy_mmio32(d->w2_at_rec, 0xF3002480u, 16u);
             d->w2_at_rec_valid = 1u;
         } else {
@@ -1467,7 +1524,8 @@ void zvp_spy_dfe_rdc_cfg(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
         /* 仅在 USB 外录/测试置位 SHM->rec_state 时启动/维持 CamCore::W0 + RdcW0 3D 连续环 */
         dcache_inv_mva(&s->rec_state);
         dcache_inv_mva(&s->flags);
-        if (s->rec_state != 0u) {
+        dcache_inv_mva(&s->frame_stride);
+    if (s->rec_state != 0u) {
             w0_raw_rec_service(s, d, 0u);
         } else if (d->dfe_ch_pa[3] == 0x5730u) {
             w0_raw_disarm(s, d);
@@ -1489,9 +1547,33 @@ void zvp_spy_dfe_main(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
         ensure_dbg_init(d);
         d->lpcm_wp_val = wp;
     }
+    if (s->rec_state == 0u && s->mode == ZVP_CRAW_LIRO_SPY_ONLY && (s->flags & (1u << 21)) != 0u) {
+        uint32_t h478 = *(const volatile uint32_t *)0xF3000478u;
+        if ((h478 & 1u) == 0u) {
+            *(volatile uint32_t *)0xF3000478u = h478 | 1u;
+            ensure_dbg_init(d);
+            d->rec_w0_err_cnt++;
+            mem_barrier();
+        }
+    }
     if (s->rec_state != 0u) {
         ensure_dbg_init(d);
         d->rec_dfe_main_calls++;
+        if (s->mode == ZVP_CRAW_LIRO_RAW_W0) {
+            /* RAW_W0 稳态热路径: 跳过遗留 W1/音频/DMAC/DEV0/CAMCTRL 重型 MMIO 轮询（原 ~65 次 MMIO 读 + 48 次 DMAC 调用 @239Hz），
+             * 彻底消除总线与 RTOS 抢占导致的 CamCore 掉帧。 */
+            const volatile uint32_t *ad = (const volatile uint32_t *)0x641FDD34u;
+            uint32_t wp_cur = ad[0x44u / 4u];
+            if (wp_cur != 0u) {
+                s->audio_ptr = wp_cur;
+            }
+            w0_raw_rec_service(s, d, 0u);
+            if (d->rec_w0_done_cnt == 0u || (d->rec_dfe_main_calls & 63u) == 1u) {
+                d->cam_ctrl_rec[9] = *(const volatile uint32_t *)0xF3000478u;
+            }
+            mem_barrier();
+            return;
+        }
         const volatile uint32_t *bm = (const volatile uint32_t *)0x642069ACu;
         const volatile uint32_t *aw = (const volatile uint32_t *)0x64206674u;
         const volatile uint32_t *ad = (const volatile uint32_t *)0x641FDD34u;
@@ -1604,9 +1686,12 @@ void zvp_spy_state_hdl(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
                     s->target_h = 1122u;
                     s->target_enc_type = 0x59565955u; /* 'UYVY' */
                 } else {
-                    /* ZVP_CRAW_LIRO_RAW_W0: 默认 HD 30P 硬件 cRAW (2016x1134, 1B/px -> 0x22F000); bit18 无压 (0x45D000) */
+                    /* ZVP_CRAW_LIRO_RAW_W0: 16:9 HD 30P (2016x1134) 或 3:2 Mode 10 片门 (2016x1336) */
+                    uint32_t use_og = (s->flags & ZVP_CRAW_FLAG_W0_OPENGATE) ? 1u : 0u;
                     uint32_t use_uncomp = (s->flags & (1u << 18)) ? 1u : 0u;
-                    uint32_t min_stride = use_uncomp ? 0x0045D000u : 0x0022F000u;
+                    uint32_t min_stride = use_og
+                                              ? (use_uncomp ? ZVP_CRAW_W0_OG_UNCOMP_STRIDE : ZVP_CRAW_W0_OG_CRAW_STRIDE)
+                                              : (use_uncomp ? ZVP_CRAW_W0_HD_UNCOMP_STRIDE : ZVP_CRAW_W0_HD_CRAW_STRIDE);
                     if (s->frame_stride < min_stride) {
                         s->frame_stride = min_stride;
                     }
@@ -1616,8 +1701,8 @@ void zvp_spy_state_hdl(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
                         rem -= s->frame_stride;
                     }
                     s->slot_count = (slots > 1u) ? slots : 2u;
-                    s->target_w = 2016u;
-                    s->target_h = 1134u;
+                    s->target_w = use_og ? ZVP_CRAW_W0_OG_W : ZVP_CRAW_W0_HD_W;
+                    s->target_h = use_og ? ZVP_CRAW_W0_OG_H : ZVP_CRAW_W0_HD_H;
                     s->target_enc_type = use_uncomp ? 1u : 2u; /* 2=cRAW, 1=BAYER16 */
                 }
                 s->write_seq = 0u;
@@ -1870,6 +1955,138 @@ DEFINE_NAKED_SPY_TRAMPOLINE_LR(hook_ext_ee_s17,      zvp_spy_v18_ctrl_s17, ZVP_A
 DEFINE_NAKED_SPY_TRAMPOLINE_LR(hook_ext_spl_ee_s22,  zvp_spy_v18_ctrl_s22, ZVP_AVCAM_EXT_ORIG_SPL_EE_S22)
 DEFINE_NAKED_SPY_TRAMPOLINE_LR(hook_ext_spl_cap_s23, zvp_spy_v18_ctrl_s23, ZVP_AVCAM_EXT_ORIG_SPL_CAP_S23)
 
+/* HEAD0 (0xF3000478) 清零链 post-hook: 记录 4 个 Controller::slot[20] 调用与清零次数，
+ * 仅在 RAW_W0 录制态零竞态将 bit0 补回 1。SPY_ONLY 下仅只读计数，绝不写寄存器。 */
+void zvp_post_h478_check(uint32_t slot_id, uint32_t caller_lr) {
+    zvp_craw_shm_t *s = SHM;
+    if (s->magic != ZVP_CRAW_SHM_MAGIC || s->mode == ZVP_CRAW_LIRO_BYPASS) {
+        return;
+    }
+    zvp_craw_dbg_t *d = DBG;
+    if (d->magic != ZVP_CRAW_DBG_MAGIC) {
+        return;
+    }
+    uint32_t h478 = *(const volatile uint32_t *)0xF3000478u;
+    uint32_t cleared = ((h478 & 1u) == 0u) ? 1u : 0u;
+    if (slot_id == 0u) {
+        d->v18_ctrl_s2_calls++;
+        d->v18_ctrl_s2_vptr = h478;
+        d->v18_ctrl_s2_lr = caller_lr;
+        d->v18_ctrl_s17_w[0] = *(const volatile uint32_t *)0xF3000408u;
+        d->v18_ctrl_s17_w[1] = *(const volatile uint32_t *)0xF300040Cu;
+        d->v18_ctrl_s17_w[2] = *(const volatile uint32_t *)0xF3000410u;
+        d->v18_ctrl_s17_w[3] = *(const volatile uint32_t *)0xF3002380u;
+        d->v18_ctrl_s17_w[4] = *(const volatile uint32_t *)0xF3002384u;
+        d->v18_ctrl_s17_w[5] = *(const volatile uint32_t *)0xF3002388u;
+        d->v18_ctrl_s17_w[6] = *(const volatile uint32_t *)0xF3000C04u;
+        d->v18_ctrl_s17_w[7] = *(const volatile uint32_t *)0xF3000C10u;
+        if (cleared) d->v18_ctrl_s2_r1++;
+    } else if (slot_id == 1u) {
+        d->v18_ctrl_s2_r2++;
+        if (cleared) d->v18_ctrl_s2_r3++;
+    } else if (slot_id == 2u) {
+        d->v18_ctrl_s22_calls++;
+        if (cleared) d->v18_ctrl_s22_r1++;
+    } else if (slot_id == 3u) {
+        d->v18_ctrl_s22_r2++;
+        if (cleared) d->v18_ctrl_s22_r3++;
+    }
+    mem_barrier();
+}
+
+/* 可重入 post-hook 蹦床: 拷贝调用者最多 8 个栈参数 (32B，覆盖 EE/SplitEE[20]=4、Dev[20]=2、NR[20]=0)，
+ * 保持 r0..r3 与 AAPCS 8 字节对齐，原函数返回后保存 r0..r1 并立即记录 caller_lr。 */
+#define DEFINE_H478_POST_TRAMPOLINE(fn_name, slot_id_lit, orig_va) \
+    __attribute__((naked)) void fn_name(void) {                    \
+        __asm__ volatile (                                         \
+            ".syntax unified\n"                                    \
+            "push {r4, r5, r6, lr}\n"                              \
+            "mov  r4, lr\n"                                        \
+            "sub  sp, sp, #32\n"                                   \
+            "ldr  r12, [sp, #48]\n" "str r12, [sp, #0]\n"          \
+            "ldr  r12, [sp, #52]\n" "str r12, [sp, #4]\n"          \
+            "ldr  r12, [sp, #56]\n" "str r12, [sp, #8]\n"          \
+            "ldr  r12, [sp, #60]\n" "str r12, [sp, #12]\n"         \
+            "ldr  r12, [sp, #64]\n" "str r12, [sp, #16]\n"         \
+            "ldr  r12, [sp, #68]\n" "str r12, [sp, #20]\n"         \
+            "ldr  r12, [sp, #72]\n" "str r12, [sp, #24]\n"         \
+            "ldr  r12, [sp, #76]\n" "str r12, [sp, #28]\n"         \
+            "ldr  r12, 1f\n"                                       \
+            "blx  r12\n"                                           \
+            "push {r0, r1}\n"                                      \
+            "movs r0, #" ZVP_STR(slot_id_lit) "\n"                 \
+            "mov  r1, r4\n"                                        \
+            "bl   zvp_post_h478_check\n"                           \
+            "pop  {r0, r1}\n"                                      \
+            "add  sp, sp, #32\n"                                   \
+            "pop  {r4, r5, r6, pc}\n"                              \
+            ".balign 4\n"                                          \
+            "1: .word " ZVP_STR(orig_va) "\n"                      \
+        );                                                         \
+    }
+
+/* 同步帧启动前置钩子: 在 EEController::Start 调用 CamHead::slot[4] (0x64587350)
+ * 与 Iif::slot[4] (0x645875D0) 之前零竞态置位 0xF3000478 bit0，避免异步轮询漏行触发 0x20a。
+ *   flags bit28: 禁用 CamHead::slot[4] 同步写 h478
+ *   flags bit29: 禁用 Iif::slot[4] 同步写 h478 */
+void zvp_pre_sync_head_s4(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
+    (void)r1; (void)r2; (void)r3;
+    zvp_craw_shm_t *s = SHM;
+    if (s->magic != ZVP_CRAW_SHM_MAGIC || s->mode != ZVP_CRAW_LIRO_RAW_W0) return;
+    if (s->rec_state == 0u) return;
+    zvp_craw_dbg_t *d = DBG;
+    if (d->magic != ZVP_CRAW_DBG_MAGIC || d->dfe_ch_pa[3] != 0x5730u || d->dfe_ch_pa[5] < 2u) return;
+    uint32_t mmio_base = is_cam_ram_ptr(r0) ? *(const volatile uint32_t *)(r0 + 4u) : 0u;
+    d->v18_ctrl_s23_calls++;
+    d->v18_ctrl_s23_r1 = mmio_base;
+    if (mmio_base == 0xF3000000u) {
+        uint32_t h478 = *(const volatile uint32_t *)0xF3000478u;
+        if ((h478 & 1u) == 0u) {
+            d->v18_ctrl_s23_r2++;
+            if ((s->flags & (1u << 28)) == 0u) {
+                *(volatile uint32_t *)0xF3000478u = h478 | 1u;
+                d->v18_ctrl_s23_r3++;
+                d->rec_w0_err_cnt++;
+                mem_barrier();
+            }
+        }
+    }
+}
+
+void zvp_pre_sync_iif_s4(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
+    (void)r1; (void)r2; (void)r3;
+    zvp_craw_shm_t *s = SHM;
+    if (s->magic != ZVP_CRAW_SHM_MAGIC || s->mode != ZVP_CRAW_LIRO_RAW_W0) return;
+    if (s->rec_state == 0u) return;
+    zvp_craw_dbg_t *d = DBG;
+    if (d->magic != ZVP_CRAW_DBG_MAGIC || d->dfe_ch_pa[3] != 0x5730u || d->dfe_ch_pa[5] < 2u) return;
+    if (!is_cam_ram_ptr(r0)) return;
+    uint32_t mmio_base = *(const volatile uint32_t *)(r0 + 4u);
+    uint8_t enabled = *(const volatile uint8_t *)(r0 + 0x98u);
+    d->v18_rdcw1_s8_calls++;
+    d->v18_rdcw1_s8_r1 = mmio_base;
+    if (enabled != 0u) {
+        uint32_t h478 = *(const volatile uint32_t *)0xF3000478u;
+        if ((h478 & 1u) == 0u) {
+            d->v18_rdcw1_s7_calls++;
+            if ((s->flags & (1u << 29)) == 0u) {
+                *(volatile uint32_t *)0xF3000478u = h478 | 1u;
+                d->v18_rdcw1_s8_lr++;
+                d->rec_w0_err_cnt++;
+                mem_barrier();
+            }
+        }
+    }
+}
+
+DEFINE_NAKED_SPY_TRAMPOLINE(hook_sync_head_s4, zvp_pre_sync_head_s4, ZVP_AVCAM_ORIG_SYNC_HEAD_S4)
+DEFINE_NAKED_SPY_TRAMPOLINE(hook_sync_iif_s4,  zvp_pre_sync_iif_s4,  ZVP_AVCAM_ORIG_SYNC_IIF_S4)
+
+DEFINE_H478_POST_TRAMPOLINE(hook_h478_ee_s20,     0, ZVP_AVCAM_ORIG_H478_EE_S20)
+DEFINE_H478_POST_TRAMPOLINE(hook_h478_spl_ee_s20, 1, ZVP_AVCAM_ORIG_H478_SPL_EE_S20)
+DEFINE_H478_POST_TRAMPOLINE(hook_h478_dev_s20,    2, ZVP_AVCAM_ORIG_H478_DEV_S20)
+DEFINE_H478_POST_TRAMPOLINE(hook_h478_nr_s20,     3, ZVP_AVCAM_ORIG_H478_NR_S20)
+
 /* 固定位于 0x6471AD00 的派发头，供用户态动态解析每个入口地址 */
 __attribute__((section(".text.zvp_liro_header"), used))
 const zvp_liro_dispatch_header_t zvp_liro_header = {
@@ -1897,5 +2114,13 @@ const zvp_liro_dispatch_header_t zvp_liro_header = {
         (uint32_t)hook_ext_ee_s17,
         (uint32_t)hook_ext_spl_ee_s22,
         (uint32_t)hook_ext_spl_cap_s23,
-    }
+    },
+    {
+        (uint32_t)hook_h478_ee_s20,
+        (uint32_t)hook_h478_spl_ee_s20,
+        (uint32_t)hook_h478_dev_s20,
+        (uint32_t)hook_h478_nr_s20,
+    },
+    (uint32_t)hook_sync_head_s4,
+    (uint32_t)hook_sync_iif_s4,
 };

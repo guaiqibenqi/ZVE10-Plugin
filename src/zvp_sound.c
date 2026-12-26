@@ -797,7 +797,7 @@ static void clear_adf_table_idx(uint8_t *sys_snd, int idx)
     ent[12u] = 0u;
 }
 
-static void unregist_and_clear_slot(uint8_t *sys_snd, uint8_t slot)
+static void unregist_and_clear_slot(uint8_t *sys_snd, uint8_t slot, bool send_unregist_ipc)
 {
     if (!sys_snd) {
         return;
@@ -809,16 +809,18 @@ static void unregist_and_clear_slot(uint8_t *sys_snd, uint8_t slot)
         return;
     }
 #if !defined(ZVP_HOST_TEST) && !defined(_WIN32)
-    if (adf_id >= 1u && adf_id <= ZVP_SYSSND_ADF_SLOTS) {
+    if (send_unregist_ipc && adf_id >= 1u && adf_id <= ZVP_SYSSND_ADF_SLOTS) {
         (void)zvp_sound_hook_unregist_adf(adf_id);
         usleep(15000);
     }
 #else
     (void)st;
     (void)adf_id;
+    (void)send_unregist_ipc;
 #endif
     clear_adf_table_idx(sys_snd, idx);
-    sound_logf("sound 卸载旧槽位完成: slot=0x%02x adf=0x%02x", (unsigned)slot, (unsigned)adf_id);
+    sound_logf("sound 卸载旧槽位完成: slot=0x%02x adf=0x%02x ipc=%d",
+               (unsigned)slot, (unsigned)adf_id, send_unregist_ipc ? 1 : 0);
 }
 
 static uint8_t pick_and_bind_slot_for_item(zvp_sound_mgr_t *mgr,
@@ -910,7 +912,7 @@ static uint8_t pick_and_bind_slot_for_item(zvp_sound_mgr_t *mgr,
         }
         target_idx = (int)victim_i;
         chosen = mgr->slot_cache[victim_i].slot;
-        unregist_and_clear_slot(sys_snd, chosen);
+        unregist_and_clear_slot(sys_snd, chosen, true);
         mgr->evict_count++;
     }
 
@@ -1819,7 +1821,8 @@ static uint32_t clear_plugin_adf_slots(uint8_t *sys_snd,
                                        const uint8_t *slots,
                                        uint32_t count,
                                        bool skip_slot,
-                                       uint8_t skip_id)
+                                       uint8_t skip_id,
+                                       bool send_unregist_ipc)
 {
     uint32_t cleared_cnt = 0u;
     if (!sys_snd || !slots) {
@@ -1831,7 +1834,7 @@ static uint32_t clear_plugin_adf_slots(uint8_t *sys_snd,
             continue;
         }
         if (is_slot_in_adf_cache(sys_snd, sl)) {
-            unregist_and_clear_slot(sys_snd, sl);
+            unregist_and_clear_slot(sys_snd, sl, send_unregist_ipc);
             cleared_cnt++;
         }
     }
@@ -1849,7 +1852,7 @@ void zvp_sound_reset(zvp_sound_mgr_t *mgr)
     zvp_sound_hook_reset();
 #endif
 
-    uint32_t cleared_cnt = clear_plugin_adf_slots(sys_snd, old_slots, old_cnt, false, 0u);
+    uint32_t cleared_cnt = clear_plugin_adf_slots(sys_snd, old_slots, old_cnt, false, 0u, true);
 
     if (sys_snd) {
         for (uint32_t slot = 0u; slot < ZVP_SYSSND_MAX_ID; ++slot) {
@@ -1960,12 +1963,14 @@ void zvp_sound_invalidate_for_resume(zvp_sound_mgr_t *mgr, bool reprepare, const
         }
     }
 
-    /* 3. 最后释放卸载所有旧槽位（绝不误伤原厂槽位，也不清理刚绑好的新 active_slot） */
+    /* 3. 最后清理 Linux 侧 adfTable 旧槽位（绝不误伤原厂固定槽位，也不清理刚绑好的新 active_slot）。
+     *    唤醒路径严禁在 UI 线程无锁调用 ObjAvbbcCmn::SetSeqId/OsalSndMsg 伪造 0x8209 reg=0
+     *    并 usleep(15ms)，避免与 ObjSystemSound 线程及 RTOS 音频 IPC 竞态死锁 (Issue #152) */
     uint32_t cleared_cnt = clear_plugin_adf_slots(
         sys_snd, old_slots, old_cnt,
-        (prep_ok && mgr != NULL), mgr ? mgr->active_slot : 0u);
+        (prep_ok && mgr != NULL), mgr ? mgr->active_slot : 0u, false);
 
-    sound_logf("sound 唤醒热重构: reason=%s adf_sys=%u old=%u cleared=%u reprepare=%d slot=0x%02x prepared=%d err=%d",
+    sound_logf("sound 唤醒热重构: reason=%s adf_sys=%u old=%u cleared=%u reprepare=%d slot=0x%02x prepared=%d err=%d ipc=0",
                reason ? reason : "unknown",
                (unsigned)sys_adf_cnt, (unsigned)old_cnt, (unsigned)cleared_cnt,
                reprepare ? 1 : 0,

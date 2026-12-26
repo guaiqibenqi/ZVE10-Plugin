@@ -67,12 +67,17 @@ typedef struct zvp_imaging_ui_ctx {
     lv_obj_t *btn_er_pc;
     lv_obj_t *btn_er_ssd;
     lv_obj_t *btn_er_hd30;
-    lv_obj_t *btn_er_49k30;
+    lv_obj_t *btn_er_og30;
+    lv_obj_t *btn_er_og24;
+    lv_obj_t *btn_er_craw;
+    lv_obj_t *btn_er_uncomp;
     lv_obj_t *btn_er_toggle;
     lv_obj_t *lbl_er_toggle;
     lv_obj_t *lbl_er_status;
-    uint8_t   er_target;  /* 0=电脑遥控, 1=SSD(未打通置灰) */
-    uint8_t   er_res;     /* 0=HD 30P, 1=4.9K 30(未打通置灰) */
+    uint8_t   er_target;   /* 0=电脑遥控, 1=SSD(未打通置灰) */
+    uint8_t   er_res;      /* 0=HD 30P (16:9), 1=3:2 30P (Mode 10), 2=3:2 24P (Mode 10) */
+    uint8_t   er_uncomp;   /* 0=硬件 cRAW (1B/px), 1=无压真 12-bit (2B/px) */
+    bool      er_og_owned; /* 仅当由外录开启 Mode 10 时，切回 HD 或关闭外录才自动还原 */
     int32_t   er_sync_rc;
 #endif
 #if ZVP_FEAT_SAFETY_SHUTTER
@@ -296,6 +301,8 @@ static void trigger_hires_disable_all(zvp_runtime_t *rt, const char *src)
         zvp_opengate_set_mode(&rt->opengate, ZVP_OPENGATE_MODE_OFF);
     }
     ui_sync_camera_movie_spec(rt);
+    rt->hires_trial_armed = false;
+    rt->hires_trial_armed_ms = 0u;
     zvp_runtime_save_prefs();
     zvp_logf("[hires] off(%s) -> hires=%u og=%u m_sync=%d", src ? src : "?",
              (unsigned)rt->hires.mode, (unsigned)rt->opengate.mode, (int)rt->movie_sync_rc);
@@ -311,7 +318,13 @@ static void trigger_hires_select_mode(zvp_runtime_t *rt, zvp_hires_mode_t mode, 
     int rc = zvp_hires_set_mode(&rt->hires, mode);
     if (rc == 0) {
         ui_sync_camera_movie_spec(rt);
-        zvp_runtime_save_prefs();
+        if (mode != ZVP_HIRES_MODE_OFF) {
+            zvp_runtime_arm_hires_trial(zvp_monotonic_ms());
+        } else {
+            rt->hires_trial_armed = false;
+            rt->hires_trial_armed_ms = 0u;
+            zvp_runtime_save_prefs();
+        }
     }
     zvp_logf("[hires] select(%s) -> target=%u active=%u rc=%d m_sync=%d",
              src ? src : "?", (unsigned)mode, (unsigned)rt->hires.mode, rc, (int)rt->movie_sync_rc);
@@ -324,8 +337,8 @@ static void trigger_binning_combo_apply(zvp_runtime_t *rt, uint8_t fps,
     if (!rt || (uint32_t)target_hd >= ZVP_HIRES_MODE_COUNT) return;
     zvp_hires_mode_t prev_hr = rt->hires.mode;
     zvp_opengate_mode_t og_target = (fps == 0u)
-                                        ? ZVP_OPENGATE_MODE_BINNING_24P
-                                        : ZVP_OPENGATE_MODE_BINNING_30P;
+                                        ? ZVP_OPENGATE_MODE_OG32_24P
+                                        : ZVP_OPENGATE_MODE_OG32_30P;
     int hrc = zvp_hires_set_mode(&rt->hires, target_hd);
     if (hrc != 0) {
         zvp_ui_refresh(&rt->ui);
@@ -337,9 +350,10 @@ static void trigger_binning_combo_apply(zvp_runtime_t *rt, uint8_t fps,
         return;
     }
     ui_sync_camera_movie_spec(rt);
-    zvp_runtime_save_prefs();
-    zvp_logf("[binning] select(%s) -> og=%u hires=%u", src ? src : "?",
-             (unsigned)rt->opengate.mode, (unsigned)rt->hires.mode);
+    zvp_runtime_arm_hires_trial(zvp_monotonic_ms());
+    zvp_logf("[opengate] select(%s) -> og=%u hires=%u tkhd_hook=%d", src ? src : "?",
+             (unsigned)rt->opengate.mode, (unsigned)rt->hires.mode,
+             rt->opengate.tkhd_hook_installed ? 1 : 0);
     zvp_ui_refresh(&rt->ui);
 }
 
@@ -1015,16 +1029,99 @@ static void on_er_back_clicked(lv_event_t *e)
     if (rt) imaging_enter_subpage(&rt->ui, ZVP_IMG_SUB_BENTO);
 }
 
-static void er_apply_res(zvp_runtime_t *rt, uint8_t res)
+static void er_sync_shm_geom(zvp_runtime_t *rt, uint8_t res)
 {
-    if (!rt || res != 0u) {
-        /* 4.9K 30 暂未打通，保持置灰拦截 */
+    if (!rt || !rt->craw.liro_installed ||
+        !rt->craw.ops.phys_read || !rt->craw.ops.phys_write) {
         return;
     }
-    s_img.er_res = 0u;
-    /* 选中 HD 30P 后自动将原厂录制规格切回 XAVC S HD 30P */
-    s_img.er_sync_rc = zvp_bridge_sync_movie_rec_preset(ZVP_MOVIE_SPEC_HD_30P);
-    zvp_logf("[extrec] select HD 30P -> sync XAVC HD 30P rc=%d", (int)s_img.er_sync_rc);
+    zvp_craw_shm_t shm;
+    memset(&shm, 0, sizeof(shm));
+    if (rt->craw.ops.phys_read(ZVP_CRAW_SHM_PA, &shm, sizeof(shm)) != 0 ||
+        shm.magic != ZVP_CRAW_SHM_MAGIC ||
+        shm.rec_state != 0u) {
+        return;
+    }
+    bool use_og = (res == 1u || res == 2u);
+    bool use_uncomp = (s_img.er_uncomp != 0u);
+    uint32_t new_flags = shm.flags;
+    new_flags = use_og ? (new_flags | ZVP_CRAW_FLAG_W0_OPENGATE)
+                       : (new_flags & ~ZVP_CRAW_FLAG_W0_OPENGATE);
+    new_flags = use_uncomp ? (new_flags | (1u << 18))
+                           : (new_flags & ~(1u << 18));
+    uint32_t want_w = use_og ? ZVP_CRAW_W0_OG_W : ZVP_CRAW_W0_HD_W;
+    uint32_t want_h = use_og ? ZVP_CRAW_W0_OG_H : ZVP_CRAW_W0_HD_H;
+    uint32_t want_stride = use_og
+                               ? (use_uncomp ? ZVP_CRAW_W0_OG_UNCOMP_STRIDE : ZVP_CRAW_W0_OG_CRAW_STRIDE)
+                               : (use_uncomp ? ZVP_CRAW_W0_HD_UNCOMP_STRIDE : ZVP_CRAW_W0_HD_CRAW_STRIDE);
+    uint32_t pool_bytes = (rt->craw.pool_allocated && rt->craw.block_count > 0u)
+                              ? rt->craw.blocks[0].size
+                              : shm.ring_total_bytes;
+    uint32_t want_slots = (want_stride > 0u) ? (pool_bytes / want_stride) : 0u;
+
+    (void)rt->craw.ops.phys_write(
+        ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, flags),
+        &new_flags, sizeof(new_flags));
+    if (want_slots >= 2u) {
+        uint32_t geom[2] = { want_stride, want_slots };
+        (void)rt->craw.ops.phys_write(
+            ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, frame_stride),
+            geom, sizeof(geom));
+        rt->craw.frame_bytes = want_stride;
+        rt->craw.total_slots = want_slots;
+    }
+    uint32_t wh[2] = { want_w, want_h };
+    (void)rt->craw.ops.phys_write(
+        ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, target_w),
+        wh, sizeof(wh));
+}
+
+static void er_apply_og_for_res(zvp_runtime_t *rt, uint8_t res, bool armed)
+{
+    if (!rt) return;
+    if (armed && (res == 1u || res == 2u)) {
+        zvp_opengate_mode_t want_og = (res == 2u)
+                                          ? ZVP_OPENGATE_MODE_BINNING_24P
+                                          : ZVP_OPENGATE_MODE_BINNING_30P;
+        if (rt->opengate.mode != want_og) {
+            if (zvp_opengate_set_mode(&rt->opengate, want_og) == 0) {
+                s_img.er_og_owned = true;
+            }
+        }
+        zvp_movie_spec_t want_spec = (res == 2u) ? ZVP_MOVIE_SPEC_HD_24P : ZVP_MOVIE_SPEC_HD_30P;
+        s_img.er_sync_rc = zvp_bridge_sync_movie_rec_preset(want_spec);
+    } else if (s_img.er_og_owned) {
+        if (zvp_opengate_set_mode(&rt->opengate, ZVP_OPENGATE_MODE_OFF) == 0) {
+            s_img.er_og_owned = false;
+        }
+        if (armed && res == 0u) {
+            s_img.er_sync_rc = zvp_bridge_sync_movie_rec_preset(ZVP_MOVIE_SPEC_HD_30P);
+        }
+    } else if (armed && res == 0u) {
+        s_img.er_sync_rc = zvp_bridge_sync_movie_rec_preset(ZVP_MOVIE_SPEC_HD_30P);
+    }
+}
+
+static void er_apply_res(zvp_runtime_t *rt, uint8_t res)
+{
+    if (!rt || res > 2u) {
+        return;
+    }
+    if (rt->craw.shm_snap.rec_state != 0u) {
+        return;
+    }
+    s_img.er_res = res;
+    bool cur_on = (rt->craw.mode == ZVP_CRAW_LIRO_RAW_W0);
+    if (cur_on) {
+        er_apply_og_for_res(rt, res, true);
+        er_sync_shm_geom(rt, res);
+    } else {
+        zvp_movie_spec_t want_spec = (res == 2u) ? ZVP_MOVIE_SPEC_HD_24P : ZVP_MOVIE_SPEC_HD_30P;
+        s_img.er_sync_rc = zvp_bridge_sync_movie_rec_preset(want_spec);
+    }
+    zvp_logf("[extrec] select res=%u (og_owned=%d og_mode=%u) sync_rc=%d",
+             (unsigned)res, (int)s_img.er_og_owned,
+             (unsigned)rt->opengate.mode, (int)s_img.er_sync_rc);
     zvp_ui_refresh(&rt->ui);
 }
 
@@ -1042,14 +1139,49 @@ static void er_toggle_armed(zvp_runtime_t *rt, const char *src)
 {
     if (!rt) return;
     bool cur_on = (rt->craw.mode == ZVP_CRAW_LIRO_RAW_W0);
-    if (!cur_on && s_img.er_res == 0u) {
-        s_img.er_sync_rc = zvp_bridge_sync_movie_rec_preset(ZVP_MOVIE_SPEC_HD_30P);
+    if (!cur_on) {
+        er_apply_og_for_res(rt, s_img.er_res, true);
+        int rc = zvp_craw_set_mode(&rt->craw, ZVP_CRAW_LIRO_RAW_W0);
+        if (rc == 0) {
+            er_sync_shm_geom(rt, s_img.er_res);
+        } else {
+            er_apply_og_for_res(rt, s_img.er_res, false);
+        }
+        zvp_logf("[extrec] toggle(%s) -> ARM res=%u rc=%d og=%u sync_rc=%d",
+                 src ? src : "?", (unsigned)s_img.er_res, rc,
+                 (unsigned)rt->opengate.mode, (int)s_img.er_sync_rc);
+    } else {
+        int rc = zvp_craw_set_mode(&rt->craw, ZVP_CRAW_LIRO_BYPASS);
+        er_apply_og_for_res(rt, s_img.er_res, false);
+        zvp_logf("[extrec] toggle(%s) -> BYPASS rc=%d og=%u",
+                 src ? src : "?", rc, (unsigned)rt->opengate.mode);
     }
-    zvp_craw_liro_mode_t want = cur_on ? ZVP_CRAW_LIRO_BYPASS : ZVP_CRAW_LIRO_RAW_W0;
-    int rc = zvp_craw_set_mode(&rt->craw, want);
-    zvp_logf("[extrec] toggle(%s) -> mode=%d rc=%d sync_rc=%d",
-             src ? src : "?", (int)want, rc, (int)s_img.er_sync_rc);
     zvp_ui_refresh(&rt->ui);
+}
+
+static void er_apply_uncomp(zvp_runtime_t *rt, uint8_t uncomp)
+{
+    if (!rt || uncomp > 1u) {
+        return;
+    }
+    if (rt->craw.shm_snap.rec_state != 0u) {
+        return;
+    }
+    s_img.er_uncomp = uncomp;
+    if (rt->craw.mode == ZVP_CRAW_LIRO_RAW_W0) {
+        er_sync_shm_geom(rt, s_img.er_res);
+    }
+    zvp_logf("[extrec] select fmt uncomp=%u (res=%u slots=%u)",
+             (unsigned)s_img.er_uncomp, (unsigned)s_img.er_res,
+             (unsigned)rt->craw.total_slots);
+    zvp_ui_refresh(&rt->ui);
+}
+
+static void on_er_uncomp_clicked(lv_event_t *e)
+{
+    uint8_t u = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
+    zvp_runtime_t *rt = zvp_runtime_get();
+    if (rt) er_apply_uncomp(rt, u);
 }
 
 static void on_er_target_clicked(lv_event_t *e)
@@ -1093,12 +1225,42 @@ static bool extrec_subpage_on_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t act_
     }
     if (cur == s_img.btn_er_hd30) {
         if (act_mask & (ZVP_ACT_NAV_UP | ZVP_ACT_DIAL_PREV)) zvp_ui_set_focus_obj(ui, s_img.btn_er_pc);
-        else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) zvp_ui_set_focus_obj(ui, s_img.btn_er_toggle);
+        else if (act_mask & ZVP_ACT_NAV_RIGHT) zvp_ui_set_focus_obj(ui, s_img.btn_er_og30);
+        else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) zvp_ui_set_focus_obj(ui, s_img.btn_er_craw);
         else if (act_mask & ZVP_ACT_NAV_ENTER) er_apply_res(rt, 0u);
         return true;
     }
-    if (cur == s_img.btn_er_toggle) {
+    if (cur == s_img.btn_er_og30) {
+        if (act_mask & (ZVP_ACT_NAV_UP | ZVP_ACT_DIAL_PREV)) zvp_ui_set_focus_obj(ui, s_img.btn_er_pc);
+        else if (act_mask & ZVP_ACT_NAV_LEFT) zvp_ui_set_focus_obj(ui, s_img.btn_er_hd30);
+        else if (act_mask & ZVP_ACT_NAV_RIGHT) zvp_ui_set_focus_obj(ui, s_img.btn_er_og24);
+        else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) zvp_ui_set_focus_obj(ui, s_img.btn_er_craw);
+        else if (act_mask & ZVP_ACT_NAV_ENTER) er_apply_res(rt, 1u);
+        return true;
+    }
+    if (cur == s_img.btn_er_og24) {
+        if (act_mask & (ZVP_ACT_NAV_UP | ZVP_ACT_DIAL_PREV)) zvp_ui_set_focus_obj(ui, s_img.btn_er_pc);
+        else if (act_mask & ZVP_ACT_NAV_LEFT) zvp_ui_set_focus_obj(ui, s_img.btn_er_og30);
+        else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) zvp_ui_set_focus_obj(ui, s_img.btn_er_uncomp);
+        else if (act_mask & ZVP_ACT_NAV_ENTER) er_apply_res(rt, 2u);
+        return true;
+    }
+    if (cur == s_img.btn_er_craw) {
         if (act_mask & (ZVP_ACT_NAV_UP | ZVP_ACT_DIAL_PREV)) zvp_ui_set_focus_obj(ui, s_img.btn_er_hd30);
+        else if (act_mask & ZVP_ACT_NAV_RIGHT) zvp_ui_set_focus_obj(ui, s_img.btn_er_uncomp);
+        else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) zvp_ui_set_focus_obj(ui, s_img.btn_er_toggle);
+        else if (act_mask & ZVP_ACT_NAV_ENTER) er_apply_uncomp(rt, 0u);
+        return true;
+    }
+    if (cur == s_img.btn_er_uncomp) {
+        if (act_mask & (ZVP_ACT_NAV_UP | ZVP_ACT_DIAL_PREV)) zvp_ui_set_focus_obj(ui, s_img.btn_er_og24);
+        else if (act_mask & ZVP_ACT_NAV_LEFT) zvp_ui_set_focus_obj(ui, s_img.btn_er_craw);
+        else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) zvp_ui_set_focus_obj(ui, s_img.btn_er_toggle);
+        else if (act_mask & ZVP_ACT_NAV_ENTER) er_apply_uncomp(rt, 1u);
+        return true;
+    }
+    if (cur == s_img.btn_er_toggle) {
+        if (act_mask & (ZVP_ACT_NAV_UP | ZVP_ACT_DIAL_PREV)) zvp_ui_set_focus_obj(ui, s_img.btn_er_craw);
         else if (act_mask & ZVP_ACT_NAV_ENTER) er_toggle_armed(rt, "key");
         return true;
     }
@@ -1174,11 +1336,11 @@ static void imaging_build(zvp_ui_t *ui, lv_obj_t *page)
     lv_obj_t *hr_hint = zvp_ui_make_label(s_img.card_hires,
                                           ZVP_FEAT_CRAW
                                               ? ZVP_TR("按 OK 配置 4.9K/码率 >", "OK: sampling & bitrate >", "OK: lấy mẫu >", "OK: 設定 >", "OK: ตั้งค่า >", "OK: atur sampling >", "按 OK 配置 4.9K/位元速率 >")
-                                              : ZVP_TR("点击或按 OK 配置 4.9K 超采 / 全幅合并 / 码率 >",
-                                                       "Press OK to configure sampling & bitrate >",
-                                                       "Nhấn OK để cấu hình lấy mẫu >",
-                                                       "OKで 4.9K超解像 / ビニング / 帯域を設定 >",
-                                                       "กด OK เพื่อตั้งค่า 4.9K / Binning >", "Tekan OK untuk atur sampling & bitrate >", "點選或按 OK 配置 4.9K 超採 / 全幅合併 / 位元速率 >"),
+                                              : ZVP_TR("点击或按 OK 配置 4.9K 超采 / OpenGate / 码率 >",
+                                                       "Press OK to configure sampling & OpenGate >",
+                                                       "Nhấn OK để cấu hình lấy mẫu / OpenGate >",
+                                                       "OKで 4.9K超解像 / OpenGate / 帯域を設定 >",
+                                                       "กด OK เพื่อตั้งค่า 4.9K / OpenGate >", "Tekan OK untuk atur sampling & OpenGate >", "點選或按 OK 配置 4.9K 超採 / OpenGate / 位元速率 >"),
                                           &zvp_font_zh18, ZVP_COLOR_TEXT_DIS);
     lv_obj_set_pos(hr_hint, 14, top_hint_y);
     if (!ZVP_FEAT_CRAW) {
@@ -1454,7 +1616,7 @@ static void imaging_build(zvp_ui_t *ui, lv_obj_t *page)
         ZVP_TR("原厂关闭", "Stock OFF", "Tắt gốc", "純正 (切)", "เดิม (ปิด)", "Bawaan OFF", "原廠關閉"),
         ZVP_TR("4.9K -> HD", "4.9K -> HD", "4.9K -> HD", "4.9K -> HD", "4.9K -> HD", "4.9K -> HD", "4.9K -> HD"),
         ZVP_TR("4.9K -> 4K", "4.9K -> 4K", "4.9K -> 4K", "4.9K -> 4K", "4.9K -> 4K", "4.9K -> 4K", "4.9K -> 4K"),
-        ZVP_TR("合并 HD", "Binning HD", "Gộp HD", "ビニング HD", "Binning HD", "Binning HD", "合併 HD"),
+        ZVP_TR("OpenGate 3:2", "OpenGate 3:2", "OpenGate 3:2", "OpenGate 3:2", "OpenGate 3:2", "OpenGate 3:2", "OpenGate 3:2"),
     };
     for (int i = 0; i < 4; ++i) {
         lv_obj_t *mb = lv_button_create(s_img.sub_hires);
@@ -1598,7 +1760,7 @@ static void imaging_build(zvp_ui_t *ui, lv_obj_t *page)
                                  on_er_back_clicked, NULL,
                                  &s_img.btn_er_back, &s_img.lbl_er_head_summary);
 
-    lv_obj_t *er_box = zvp_ui_make_panel(s_img.sub_extrec, 16, 66, 608, 174, LV_OPA_COVER);
+    lv_obj_t *er_box = zvp_ui_make_panel(s_img.sub_extrec, 16, 66, 608, 222, LV_OPA_COVER);
     lv_obj_set_style_bg_color(er_box, ZVP_COLOR_M1_CARD, 0);
 
     /* 行 1：录制方式（电脑遥控 可用 / SSD 录制 置灰禁用） */
@@ -1630,38 +1792,71 @@ static void imaging_build(zvp_ui_t *ui, lv_obj_t *page)
                                         &zvp_font_zh18, ZVP_COLOR_TEXT_DIS);
     lv_obj_center(l_ssd);
 
-    /* 行 2：分辨率与帧率（HD 30P 自动切回 XAVC HD 30P / 4.9K 30 置灰禁用） */
+    /* 行 2：分辨率与帧率（HD 30P / 3:2 片门 30P / 3:2 片门 24P） */
     lv_obj_t *lbl_er_r = zvp_ui_make_label(er_box,
                                            ZVP_TR("规格档位", "Format", "Định dạng", "解像度", "ความละเอียด", "Format", "規格檔位"),
                                            &zvp_font_zh20, ZVP_COLOR_TEXT_SUB);
-    lv_obj_set_pos(lbl_er_r, 16, 78);
+    lv_obj_set_pos(lbl_er_r, 16, 74);
 
     s_img.btn_er_hd30 = lv_button_create(er_box);
-    lv_obj_set_pos(s_img.btn_er_hd30, 132, 70);
-    lv_obj_set_size(s_img.btn_er_hd30, 224, 44);
+    lv_obj_set_pos(s_img.btn_er_hd30, 132, 66);
+    lv_obj_set_size(s_img.btn_er_hd30, 148, 44);
     zvp_ui_style_m1_mini_btn(s_img.btn_er_hd30, ZVP_UI_TONE_AMBER);
     lv_obj_add_event_cb(s_img.btn_er_hd30, on_er_res_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)0u);
     lv_obj_t *l_hd = zvp_ui_make_label(s_img.btn_er_hd30,
-                                       ZVP_TR("HD 30P (cRAW)", "HD 30P (cRAW)", "HD 30P (cRAW)", "HD 30P (cRAW)", "HD 30P (cRAW)", "HD 30P (cRAW)", "HD 30P (cRAW)"),
+                                       ZVP_TR("HD 30P", "HD 30P", "HD 30P", "HD 30P", "HD 30P", "HD 30P", "HD 30P"),
                                        &zvp_font_zh20, ZVP_COLOR_WHITE);
     lv_obj_center(l_hd);
 
-    s_img.btn_er_49k30 = lv_button_create(er_box);
-    lv_obj_set_pos(s_img.btn_er_49k30, 368, 70);
-    lv_obj_set_size(s_img.btn_er_49k30, 224, 44);
-    zvp_ui_style_m1_mini_btn(s_img.btn_er_49k30, ZVP_UI_TONE_NEUTRAL);
-    lv_obj_set_style_bg_color(s_img.btn_er_49k30, ZVP_COLOR_M1_CANVAS, 0);
-    lv_obj_set_style_border_color(s_img.btn_er_49k30, ZVP_COLOR_M1_DIVIDER, 0);
-    lv_obj_add_state(s_img.btn_er_49k30, LV_STATE_DISABLED);
-    lv_obj_clear_flag(s_img.btn_er_49k30, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *l_49k = zvp_ui_make_label(s_img.btn_er_49k30,
-                                        ZVP_TR("4.9K 30 (未打通)", "4.9K 30 (Soon)", "4.9K 30 (Chưa)", "4.9K 30 (未対応)", "4.9K 30 (เร็วๆนี้)", "4.9K 30 (Segera)", "4.9K 30 (未打通)"),
-                                        &zvp_font_zh18, ZVP_COLOR_TEXT_DIS);
-    lv_obj_center(l_49k);
+    s_img.btn_er_og30 = lv_button_create(er_box);
+    lv_obj_set_pos(s_img.btn_er_og30, 288, 66);
+    lv_obj_set_size(s_img.btn_er_og30, 148, 44);
+    zvp_ui_style_m1_mini_btn(s_img.btn_er_og30, ZVP_UI_TONE_NEUTRAL);
+    lv_obj_add_event_cb(s_img.btn_er_og30, on_er_res_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)1u);
+    lv_obj_t *l_og30 = zvp_ui_make_label(s_img.btn_er_og30,
+                                         ZVP_TR("3:2 30P", "3:2 30P", "3:2 30P", "3:2 30P", "3:2 30P", "3:2 30P", "3:2 30P"),
+                                         &zvp_font_zh20, ZVP_COLOR_WHITE);
+    lv_obj_center(l_og30);
 
-    /* 行 3：启停 USB 外录准备 */
+    s_img.btn_er_og24 = lv_button_create(er_box);
+    lv_obj_set_pos(s_img.btn_er_og24, 444, 66);
+    lv_obj_set_size(s_img.btn_er_og24, 148, 44);
+    zvp_ui_style_m1_mini_btn(s_img.btn_er_og24, ZVP_UI_TONE_NEUTRAL);
+    lv_obj_add_event_cb(s_img.btn_er_og24, on_er_res_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)2u);
+    lv_obj_t *l_og24 = zvp_ui_make_label(s_img.btn_er_og24,
+                                         ZVP_TR("3:2 24P", "3:2 24P", "3:2 24P", "3:2 24P", "3:2 24P", "3:2 24P", "3:2 24P"),
+                                         &zvp_font_zh20, ZVP_COLOR_WHITE);
+    lv_obj_center(l_og24);
+
+    /* 行 3：编码位深（HD 30P 与 3:2 均支持 cRAW 与无压真 12-bit） */
+    lv_obj_t *lbl_er_f = zvp_ui_make_label(er_box,
+                                           ZVP_TR("编码位深", "Encoding", "Mã hóa", "記録形式", "รูปแบบ", "Encoding", "編碼位深"),
+                                           &zvp_font_zh20, ZVP_COLOR_TEXT_SUB);
+    lv_obj_set_pos(lbl_er_f, 16, 126);
+
+    s_img.btn_er_craw = lv_button_create(er_box);
+    lv_obj_set_pos(s_img.btn_er_craw, 132, 118);
+    lv_obj_set_size(s_img.btn_er_craw, 224, 44);
+    zvp_ui_style_m1_mini_btn(s_img.btn_er_craw, ZVP_UI_TONE_AMBER);
+    lv_obj_add_event_cb(s_img.btn_er_craw, on_er_uncomp_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)0u);
+    lv_obj_t *l_craw = zvp_ui_make_label(s_img.btn_er_craw,
+                                         ZVP_TR("cRAW", "cRAW", "cRAW", "cRAW", "cRAW", "cRAW", "cRAW"),
+                                         &zvp_font_zh20, ZVP_COLOR_WHITE);
+    lv_obj_center(l_craw);
+
+    s_img.btn_er_uncomp = lv_button_create(er_box);
+    lv_obj_set_pos(s_img.btn_er_uncomp, 368, 118);
+    lv_obj_set_size(s_img.btn_er_uncomp, 224, 44);
+    zvp_ui_style_m1_mini_btn(s_img.btn_er_uncomp, ZVP_UI_TONE_NEUTRAL);
+    lv_obj_add_event_cb(s_img.btn_er_uncomp, on_er_uncomp_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)1u);
+    lv_obj_t *l_unc = zvp_ui_make_label(s_img.btn_er_uncomp,
+                                        ZVP_TR("RAW", "RAW", "RAW", "RAW", "RAW", "RAW", "RAW"),
+                                        &zvp_font_zh20, ZVP_COLOR_WHITE);
+    lv_obj_center(l_unc);
+
+    /* 行 4：启停 USB 外录准备 */
     s_img.btn_er_toggle = lv_button_create(er_box);
-    lv_obj_set_pos(s_img.btn_er_toggle, 16, 122);
+    lv_obj_set_pos(s_img.btn_er_toggle, 16, 170);
     lv_obj_set_size(s_img.btn_er_toggle, 576, 40);
     zvp_ui_style_m1_mini_btn(s_img.btn_er_toggle, ZVP_UI_TONE_NEUTRAL);
     lv_obj_add_event_cb(s_img.btn_er_toggle, on_er_toggle_clicked, LV_EVENT_CLICKED, NULL);
@@ -1671,7 +1866,7 @@ static void imaging_build(zvp_ui_t *ui, lv_obj_t *page)
     lv_obj_center(s_img.lbl_er_toggle);
 
     /* 状态提示面板 */
-    lv_obj_t *er_st = zvp_ui_make_panel(s_img.sub_extrec, 16, 250, 608, 164, LV_OPA_COVER);
+    lv_obj_t *er_st = zvp_ui_make_panel(s_img.sub_extrec, 16, 298, 608, 126, LV_OPA_COVER);
     lv_obj_set_style_bg_color(er_st, ZVP_COLOR_M1_CARD, 0);
     s_img.lbl_er_status = zvp_ui_make_label(er_st, "", &zvp_font_zh18, ZVP_COLOR_TEXT_SUB);
     lv_obj_set_pos(s_img.lbl_er_status, 16, 14);
@@ -1730,7 +1925,7 @@ static void imaging_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
         uint8_t bd = (hires_on && cur_res == 2u) ? cur_depth : 1u;
         uint8_t bf = (hires_on && cur_res == 2u) ? cur_fmt : 1u;
         uint8_t br = (hires_on && cur_res == 2u) ? cur_rate : 0u;
-        snprintf(hr_sum, sizeof(hr_sum), ZVP_TR("全幅合并 %s · %s %s %s", "Binning %s · %s %s %s", "Gộp %s · %s %s %s", "全幅ビニング %s · %s %s %s", "Binning %s · %s %s %s", "Binning %s · %s %s %s", "全幅合併 %s · %s %s %s"),
+        snprintf(hr_sum, sizeof(hr_sum), "OpenGate 3:2 %s · %s %s %s",
                  fps_s, k_d_txt[bd & 1u], k_f_txt[bf & 1u], k_r_txt[br & 3u]);
     } else if (hires_on) {
         snprintf(hr_sum, sizeof(hr_sum), "%s · %s %s %s",
@@ -1943,6 +2138,17 @@ static void imaging_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
     if (s_img.card_extrec) {
         bool er_on = (rt->craw.mode == ZVP_CRAW_LIRO_RAW_W0);
         bool er_rec = (rt->craw.shm_snap.rec_state != 0u);
+        if (er_on) {
+            if (rt->opengate.mode == ZVP_OPENGATE_MODE_BINNING_24P) {
+                s_img.er_res = 2u;
+            } else if (rt->opengate.mode == ZVP_OPENGATE_MODE_BINNING_30P ||
+                       (rt->craw.shm_snap.flags & ZVP_CRAW_FLAG_W0_OPENGATE) != 0u) {
+                s_img.er_res = 1u;
+            } else {
+                s_img.er_res = 0u;
+            }
+            s_img.er_uncomp = (rt->craw.shm_snap.flags & (1u << 18)) ? 1u : 0u;
+        }
         uint32_t er_mode_reg = 0u;
         bool er_mode_ok = false;
         bool er_is_movie = true;
@@ -1964,73 +2170,96 @@ static void imaging_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
                                    : ((er_mode_ok && !er_is_movie)
                                           ? ZVP_UI_TONE_AMBER
                                           : (er_on ? ZVP_UI_TONE_GREEN : ZVP_UI_TONE_NEUTRAL)));
+        const bool er_is_og = (s_img.er_res == 1u || s_img.er_res == 2u);
+        const bool er_is_unc = (s_img.er_uncomp != 0u);
+        const char *er_res_tag = (s_img.er_res == 2u) ? "3:2 24P"
+                               : (s_img.er_res == 1u) ? "3:2 30P"
+                                                      : "HD 30P";
+        const char *er_dim_str = er_is_og ? "2016×1336" : "2016×1134";
+        const char *er_fmt_str = er_is_unc ? "RAW" : "cRAW";
+        const char *er_sync_str = (s_img.er_res == 2u) ? "XAVC S HD 24P" : "XAVC S HD 30P";
         zvp_ui_set_label_if_changed(s_img.lbl_extrec_desc,
                                     (er_mode_ok && !er_is_movie)
-                                        ? ZVP_TR("请切到视频档 (HD 30P)",
-                                                 "Switch to Movie (HD 30P)",
+                                        ? ZVP_TR("请切到视频档",
+                                                 "Switch to Movie",
                                                  "Chuyển sang quay phim",
                                                  "動画モードへ切替",
                                                  "สลับเป็นโหมดวิดีโอ",
-                                                 "Pindah ke mode Video", "請切到影片檔 (HD 30P)")
-                                        : ZVP_TR("电脑遥控 · HD 30P cRAW",
-                                                 "PC Remote · HD 30P cRAW",
-                                                 "PC Remote · HD 30P cRAW",
-                                                 "PCリモート · HD 30P cRAW",
-                                                 "PC · HD 30P cRAW",
-                                                 "PC Remote · HD 30P cRAW", "電腦遙控 · HD 30P cRAW"));
+                                                 "Pindah ke mode Video", "請切到影片檔")
+                                        : (er_is_og
+                                               ? (er_is_unc
+                                                      ? ZVP_TR("电脑遥控 · 3:2 RAW", "PC · 3:2 RAW", "PC · 3:2 RAW", "PC · 3:2 RAW", "PC · 3:2 RAW", "PC · 3:2 RAW", "電腦遙控 · 3:2 RAW")
+                                                      : ZVP_TR("电脑遥控 · 3:2 cRAW", "PC · 3:2 cRAW", "PC · 3:2 cRAW", "PC · 3:2 cRAW", "PC · 3:2 cRAW", "PC · 3:2 cRAW", "電腦遙控 · 3:2 cRAW"))
+                                               : (er_is_unc
+                                                      ? ZVP_TR("电脑遥控 · HD RAW", "PC · HD RAW", "PC · HD RAW", "PC · HD RAW", "PC · HD RAW", "PC · HD RAW", "電腦遙控 · HD RAW")
+                                                      : ZVP_TR("电脑遥控 · HD cRAW", "PC · HD cRAW", "PC · HD cRAW", "PC · HD cRAW", "PC · HD cRAW", "PC · HD cRAW", "電腦遙控 · HD cRAW"))));
         if (s_img.sub_extrec) {
-            zvp_ui_set_label_if_changed(s_img.lbl_er_head_summary,
-                                        (er_mode_ok && !er_is_movie)
-                                            ? ZVP_TR("非视频档!", "Not Movie!", "Không quay!", "非動画!", "ไม่ใช่วิดีโอ!", "Bkn Video!", "非影片檔!")
-                                            : ZVP_TR("电脑遥控 · HD 30P", "PC · HD 30P", "PC · HD 30P", "PC · HD 30P", "PC · HD 30P", "PC · HD 30P", "電腦遙控 · HD 30P"));
+            char head_buf[56];
+            if (er_mode_ok && !er_is_movie) {
+                snprintf(head_buf, sizeof(head_buf), "%s",
+                         ZVP_TR("非视频档!", "Not Movie!", "Không quay!", "非動画!", "ไม่ใช่วิดีโอ!", "Bkn Video!", "非影片檔!"));
+            } else {
+                snprintf(head_buf, sizeof(head_buf), "%s · %s", er_res_tag, er_fmt_str);
+            }
+            zvp_ui_set_label_if_changed(s_img.lbl_er_head_summary, head_buf);
             zvp_ui_set_mini_btn_tone(s_img.btn_er_pc, ZVP_UI_TONE_AMBER);
-            zvp_ui_set_mini_btn_tone(s_img.btn_er_hd30, ZVP_UI_TONE_AMBER);
+            zvp_ui_set_mini_btn_tone(s_img.btn_er_hd30, (s_img.er_res == 0u) ? ZVP_UI_TONE_AMBER : ZVP_UI_TONE_NEUTRAL);
+            zvp_ui_set_mini_btn_tone(s_img.btn_er_og30, (s_img.er_res == 1u) ? ZVP_UI_TONE_AMBER : ZVP_UI_TONE_NEUTRAL);
+            zvp_ui_set_mini_btn_tone(s_img.btn_er_og24, (s_img.er_res == 2u) ? ZVP_UI_TONE_AMBER : ZVP_UI_TONE_NEUTRAL);
+            zvp_ui_set_mini_btn_tone(s_img.btn_er_craw, !er_is_unc ? ZVP_UI_TONE_AMBER : ZVP_UI_TONE_NEUTRAL);
+            zvp_ui_set_mini_btn_tone(s_img.btn_er_uncomp, er_is_unc ? ZVP_UI_TONE_AMBER : ZVP_UI_TONE_NEUTRAL);
             zvp_ui_set_mini_btn_tone(s_img.btn_er_toggle, er_on ? ZVP_UI_TONE_GREEN : ZVP_UI_TONE_NEUTRAL);
             zvp_ui_set_label_if_changed(s_img.lbl_er_toggle,
                                         er_on ? ZVP_TR("关闭外录 (切回旁路)", "Disable USB ExtRec (Bypass)", "Tắt ghi USB", "USB外部収録を停止", "ปิดบันทึก USB", "Matikan Rekam USB", "關閉外錄 (切回旁路)")
                                               : ZVP_TR("开启外录就绪 (仅限 USB)", "Enable USB ExtRec (USB only)", "Bật ghi USB", "USB外部収録を有効化", "เปิดบันทึก USB", "Aktifkan Rekam USB", "開啟外錄就緒 (僅限 USB)"));
-            char er_buf[320];
+            char er_buf[360];
             if (er_mode_ok && !er_is_movie) {
                 snprintf(er_buf, sizeof(er_buf),
-                         ZVP_TR("⚠ 当前非视频档 (reg=0x%03x)，请拨到视频档 (HD 30P)\n"
-                                "输出: 2016×1134 硬件 cRAW (ARW2 1.0 B/px · %u 槽)\n"
+                         ZVP_TR("⚠ 当前非视频档 (reg=0x%03x)，请拨到视频档\n"
+                                "输出: %s %s (%u 槽)\n"
                                 "安全限制: 仅限 USB 电脑遥控外录，禁用 SD 卡写入\n"
                                 "状态: %s · 帧=%u · 丢=%u",
-                                "! Not Movie mode (reg=0x%03x), switch to Movie HD 30P\n"
-                                "Output: 2016x1134 HW cRAW (ARW2 1.0 B/px · %u slots)\n"
+                                "! Not Movie mode (reg=0x%03x), switch to Movie\n"
+                                "Output: %s %s (%u slots)\n"
                                 "Safety: USB PC Remote ONLY (SD card disabled)\n"
                                 "State: %s · frames=%u · drops=%u",
-                                "! Khong phai che do quay (0x%03x)\n2016x1134 cRAW (%u o)\nUSB ONLY\n%s f=%u d=%u",
-                                "! 非動画モード (0x%03x) 動画へ切替\n2016x1134 cRAW (%u)\nUSB専用\n%s f=%u d=%u",
-                                "! ไม่ใช่โหมดวิดีโอ (0x%03x)\n2016x1134 cRAW (%u)\nUSB เท่านั้น\n%s f=%u d=%u",
-                                "! Bukan mode Video (0x%03x)\n2016x1134 cRAW (%u slot)\nUSB saja\n%s f=%u d=%u", "⚠ 當前非影片檔 (reg=0x%03x)，請撥到影片檔 (HD 30P)\n"
-                                "輸出: 2016×1134 硬體 cRAW (ARW2 1.0 B/px · %u 槽)\n"
+                                "! Khong phai che do quay (0x%03x)\n%s %s (%u o)\nUSB ONLY\n%s f=%u d=%u",
+                                "! 非動画モード (0x%03x) 動画へ切替\n%s %s (%u)\nUSB専用\n%s f=%u d=%u",
+                                "! ไม่ใช่โหมดวิดีโอ (0x%03x)\n%s %s (%u)\nUSB เท่านั้น\n%s f=%u d=%u",
+                                "! Bukan mode Video (0x%03x)\n%s %s (%u slot)\nUSB saja\n%s f=%u d=%u", "⚠ 當前非影片檔 (reg=0x%03x)，請撥到影片檔\n"
+                                "輸出: %s %s (%u 槽)\n"
                                 "安全限制: 僅限 USB 電腦遙控外錄，禁用 SD 卡寫入\n"
                                 "狀態: %s · 幀=%u · 丟=%u"),
                          (unsigned)er_mode_reg,
+                         er_dim_str,
+                         er_fmt_str,
                          (unsigned)rt->craw.total_slots,
                          er_rec ? "REC" : (er_on ? "READY" : "OFF"),
                          (unsigned)rt->craw.shm_snap.write_seq,
                          (unsigned)rt->craw.shm_snap.drop_seq);
             } else {
                 snprintf(er_buf, sizeof(er_buf),
-                         ZVP_TR("输出: 2016×1134 硬件 cRAW (ARW2 1.0 B/px · %u 槽)\n"
-                                "原厂联动: 选中 HD 30P 自动切回 XAVC S HD 30P (rc=%d)\n"
+                         ZVP_TR("输出: %s %s (%u 槽)\n"
+                                "原厂联动: %s (rc=%d · Mode10=%u)\n"
                                 "安全限制: 仅限 USB 电脑遥控外录，禁用 SD 卡写入\n"
                                 "状态: %s · 帧=%u · 丢=%u",
-                                "Output: 2016x1134 HW cRAW (ARW2 1.0 B/px · %u slots)\n"
-                                "Stock Sync: HD 30P -> XAVC S HD 30P (rc=%d)\n"
+                                "Output: %s %s (%u slots)\n"
+                                "Stock Sync: %s (rc=%d · Mode10=%u)\n"
                                 "Safety: USB PC Remote ONLY (SD card disabled)\n"
                                 "State: %s · frames=%u · drops=%u",
-                                "Output: 2016x1134 HW cRAW (%u o)\nSync: XAVC HD 30P (rc=%d)\nUSB ONLY (No SD)\n%s f=%u d=%u",
-                                "出力: 2016x1134 HW cRAW (%uスロット)\n連動: XAVC HD 30P (rc=%d)\nUSB専用 (SD書込禁止)\n%s f=%u d=%u",
-                                "เอาต์พุต: 2016x1134 HW cRAW (%u ช่อง)\nซิงค์: XAVC HD 30P (rc=%d)\nUSB เท่านั้น (ปิด SD)\n%s f=%u d=%u",
-                                "Output: 2016x1134 HW cRAW (%u slot)\nSync: XAVC HD 30P (rc=%d)\nUSB saja (Tanpa SD)\n%s f=%u d=%u", "輸出: 2016×1134 硬體 cRAW (ARW2 1.0 B/px · %u 槽)\n"
-                                "原廠聯動: 選中 HD 30P 自動切回 XAVC S HD 30P (rc=%d)\n"
+                                "Output: %s %s (%u o)\nSync: %s (rc=%d M10=%u)\nUSB ONLY (No SD)\n%s f=%u d=%u",
+                                "出力: %s %s (%uスロット)\n連動: %s (rc=%d M10=%u)\nUSB専用 (SD書込禁止)\n%s f=%u d=%u",
+                                "เอาต์พุต: %s %s (%u ช่อง)\nซิงค์: %s (rc=%d M10=%u)\nUSB เท่านั้น (ปิด SD)\n%s f=%u d=%u",
+                                "Output: %s %s (%u slot)\nSync: %s (rc=%d M10=%u)\nUSB saja (Tanpa SD)\n%s f=%u d=%u", "輸出: %s %s (%u 槽)\n"
+                                "原廠聯動: %s (rc=%d · Mode10=%u)\n"
                                 "安全限制: 僅限 USB 電腦遙控外錄，禁用 SD 卡寫入\n"
                                 "狀態: %s · 幀=%u · 丟=%u"),
+                         er_dim_str,
+                         er_fmt_str,
                          (unsigned)rt->craw.total_slots,
+                         er_sync_str,
                          (int)s_img.er_sync_rc,
+                         (unsigned)rt->opengate.mode,
                          er_rec ? "REC" : (er_on ? "READY" : "OFF"),
                          (unsigned)rt->craw.shm_snap.write_seq,
                          (unsigned)rt->craw.shm_snap.drop_seq);
@@ -2079,11 +2308,11 @@ static void imaging_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
             char st[192];
             if (is_off) {
                 snprintf(st, sizeof(st), "%s",
-                         ZVP_TR("当前为原厂默认规格。选择上方 4.9K 超采或全幅合并可解锁高规格选项。",
-                                "Stock movie spec active. Select 4.9K or Binning above to customize.",
+                         ZVP_TR("当前为原厂默认规格。选择上方 4.9K 超采或 OpenGate 可解锁高规格选项。",
+                                "Stock movie spec active. Select 4.9K or OpenGate above to customize.",
                                 "Đang dùng cấu hình gốc.",
-                                "現在は純正仕様です。上の4.9Kまたはビニングで変更できます。",
-                                "ใช้ค่าเดิมอยู่ เลือก 4.9K หรือ Binning ด้านบน", "Spek video bawaan aktif. Pilih 4.9K atau Binning di atas untuk atur.", "當前為原廠預設規格。選擇上方 4.9K 超採或全幅合併可解鎖高規格選項。"));
+                                "現在は純正仕様です。上の4.9KまたはOpenGateで変更できます。",
+                                "ใช้ค่าเดิมอยู่ เลือก 4.9K หรือ OpenGate ด้านบน", "Spek video bawaan aktif. Pilih 4.9K atau OpenGate di atas untuk atur.", "當前為原廠預設規格。選擇上方 4.9K 超採或 OpenGate 可解鎖高規格選項。"));
             } else {
                 const char *pb = (s_img.pick_fmt == 1u)
                     ? ZVP_TR("支持机内回放", "In-cam playback OK", "Xem trên máy OK", "カメラ内再生可", "ดูในกล้องได้", "Putar di kamera OK", "支援機內重播")

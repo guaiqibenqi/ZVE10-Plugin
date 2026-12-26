@@ -10,6 +10,7 @@ __asm__(".symver dlsym, dlsym@GLIBC_2.4");
 
 #if !defined(ZVP_HOST_TEST) && !defined(_WIN32)
 extern void zvp_logf(const char *fmt, ...);
+extern bool zvp_runtime_is_power_quiescing(void);
 extern void zvp_capture_probe_on_osal(uintptr_t lr, const char *tag,
                                       uint32_t msg_id, const uint8_t *data, uint32_t len);
 #endif
@@ -210,6 +211,9 @@ static volatile int g_osalsnd_0201_ready = 0;
 bool zvp_sound_hook_unregist_adf(uint8_t adf_id)
 {
 #if !defined(ZVP_HOST_TEST) && !defined(_WIN32)
+    if (zvp_runtime_is_power_quiescing()) {
+        return false;
+    }
     static zvp_fn_osalsnd_t real_fn = NULL;
     static zvp_fn_setseqid_t setseq_fn = NULL;
     void *cmn = __atomic_load_n(&g_osalsnd_cmn_self, __ATOMIC_ACQUIRE);
@@ -530,8 +534,9 @@ int Fsys_Open(const char *path, int *out_fh, int mode)
     return rc;
 }
 
-/* 拦截索尼删除文件：在加锁前通知回放对焦模块取消待读/清框并设置 300ms 静默窗，
- * 再与 zvp_hal_read_sd_head() 串行持有 Fsys I/O 互斥锁，防止句柄抢占破坏数据库。 */
+/* 拦截索尼删除文件：仅在进入前零阻塞通知回放对焦模块取消待读/清框并开启静默窗。
+ * libInfraFsys.so 内部已自带设备互斥锁 (fsys_GetDeviceMutexId / fsysDep_UnlockDevice)，
+ * 外层不得再加非递归 s_fsys_io_lock，以免与插件读卡路径形成跨线程阻塞/锁反转 (#154)。 */
 int Fsys_Remove(const char *path)
 {
     static zvp_fn_fsys_remove_t real_fn = NULL;
@@ -551,8 +556,5 @@ int Fsys_Remove(const char *path)
 #if ZVP_FEAT_PB_FOCUS
     zvp_pb_focus_note_remove(path);
 #endif
-    zvp_hal_fsys_io_lock();
-    int rc = fn(path);
-    zvp_hal_fsys_io_unlock();
-    return rc;
+    return fn(path);
 }

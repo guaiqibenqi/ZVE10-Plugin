@@ -497,6 +497,22 @@ static void test_input_c1_and_flip(void)
     assert(pwr_off_seen);
     assert(zvp_input_step_power_state(&pwr_off_seen, 0x15010012u, 0u));
     assert(!pwr_off_seen);
+
+    /* 4d. 自动省电挂起静默 (Issue #152)：传感器噪声/0码/电源关机按下保持挂起，实体键或电源松开解除 */
+    volatile bool susp_active = false;
+    assert(!zvp_input_clear_suspend_on_input(&susp_active, ZVP_KEY_C1_DEFAULT, 1u));
+    susp_active = true;
+    assert(!zvp_input_clear_suspend_on_input(&susp_active, 0x150780c0u, 1u));
+    assert(!zvp_input_clear_suspend_on_input(&susp_active, 0u, 0u));
+    assert(!zvp_input_clear_suspend_on_input(&susp_active, ZVP_KEY_POWER, 1u));
+    assert(susp_active);
+    assert(zvp_input_clear_suspend_on_input(&susp_active, ZVP_KEY_C1_DEFAULT, 1u));
+    assert(!susp_active);
+    assert(!zvp_input_clear_suspend_on_input(&susp_active, ZVP_KEY_C1_DEFAULT, 1u));
+    susp_active = true;
+    assert(zvp_input_clear_suspend_on_input(&susp_active, 0x15010012u, 0u));
+    assert(!susp_active);
+
     /* 重新按 C1（长按插件动作）打开菜单继续后续滚轮与触摸测试 */
     assert(zvp_input_process_key(&st, ZVP_KEY_C1_DEFAULT, true, 2750) == ZVP_ACT_CONSUME_SYS);
     assert((zvp_input_tick(&st, 3260) & ZVP_ACT_TOGGLE_MENU) != 0u);
@@ -3184,6 +3200,15 @@ static void test_palette_and_multi_float_touch(void)
     assert(zvp_palette_should_apply_now(&pal, 150u, true));
     assert(zvp_palette_should_apply_now(&pal, 200u, false));
 
+    /* 1b. Issue #159 回归：非中性调色盘稳态已应用后若内核 hook 掉线或强制恢复，必须重新置位 dirty */
+    zvp_palette_mark_applied(&pal, 200u);
+    assert(!pal.dirty);
+    assert(!zvp_palette_needs_resync(&pal, 25u, 25u, true, true, false));
+    assert(zvp_palette_needs_resync(&pal, 25u, 25u, false, true, false));
+    assert(zvp_palette_needs_resync(&pal, 25u, 25u, true, true, true));
+    assert(zvp_palette_needs_resync(&pal, 25u, 24u, true, true, false));
+    assert(zvp_palette_needs_resync(&pal, 25u, 25u, true, false, false));
+
     /* 重置仅归零当前激活模式(WB)，保留 STYLE */
     zvp_palette_reset_active(&pal);
     assert(pal.wb_x10 == 0 && pal.wb_y10 == 0);
@@ -3195,6 +3220,8 @@ static void test_palette_and_multi_float_touch(void)
     zvp_lut_slot_packet_t stock_pkt, only_style_pkt, both_pkt;
     zvp_palette_set_coords(&pal, ZVP_PALETTE_MODE_STYLE, 0, 0);
     zvp_palette_set_coords(&pal, ZVP_PALETTE_MODE_WB, 0, 0);
+    assert(!zvp_palette_needs_resync(&pal, 25u, 25u, true, false, true));
+    assert(zvp_palette_needs_resync(&pal, 25u, 25u, true, true, false));
     zvp_palette_compose_packet(&pal, NULL, &stock_pkt);
     assert(stock_pkt.photo_matrix[0] == 1024 && stock_pkt.photo_matrix[4] == 1024 && stock_pkt.photo_matrix[8] == 1024);
     assert(stock_pkt.live_matrix[0] == 1024 && stock_pkt.live_matrix[4] == 1024 && stock_pkt.live_matrix[8] == 1024);
@@ -4766,11 +4793,84 @@ static int mock_og_phys_write(uint32_t pa, const void *in_buf, size_t len)
     return -1;
 }
 
+typedef struct mock_og_tkhd_mem {
+    uintptr_t fake_base;
+    uint8_t   prologue[8];
+    uint32_t *resume_slot;
+    bool      bypassed;
+    uint32_t  seen_w;
+    uint32_t  seen_h;
+    uint32_t  call_cnt;
+} mock_og_tkhd_mem_t;
+
+static mock_og_tkhd_mem_t g_mock_og_tkhd;
+
+static uintptr_t mock_og_find_base(const char *soname)
+{
+    if (soname && strcmp(soname, "libmpr.so") == 0) {
+        return g_mock_og_tkhd.fake_base;
+    }
+    return 0u;
+}
+
+static int mock_og_read_mem(uintptr_t addr, void *out_buf, size_t len)
+{
+    if (!out_buf) return -1;
+    if (g_mock_og_tkhd.fake_base != 0u &&
+        addr == g_mock_og_tkhd.fake_base + ZVP_OPENGATE_LIBMPR_TKHD_OFF &&
+        len == sizeof(g_mock_og_tkhd.prologue)) {
+        memcpy(out_buf, g_mock_og_tkhd.prologue, len);
+        return 0;
+    }
+    return -1;
+}
+
+static int mock_og_write_mem(uintptr_t addr, const void *in_buf, size_t len)
+{
+    if (!in_buf) return -1;
+    if (g_mock_og_tkhd.fake_base != 0u &&
+        addr == g_mock_og_tkhd.fake_base + ZVP_OPENGATE_LIBMPR_TKHD_OFF &&
+        len == sizeof(g_mock_og_tkhd.prologue)) {
+        memcpy(g_mock_og_tkhd.prologue, in_buf, len);
+        return 0;
+    }
+    if (g_mock_og_tkhd.resume_slot &&
+        addr == (uintptr_t)g_mock_og_tkhd.resume_slot &&
+        len == sizeof(uint32_t)) {
+        memcpy(g_mock_og_tkhd.resume_slot, in_buf, len);
+        return 0;
+    }
+    return -1;
+}
+
+static bool mock_og_is_bypassed(void)
+{
+    return g_mock_og_tkhd.bypassed;
+}
+
+static uint32_t mock_og_orig_tkhd_ser(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                                      uint8_t *desc, uint32_t a5, uint32_t a6)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a5; (void)a6;
+    g_mock_og_tkhd.call_cnt++;
+    if (desc) {
+        g_mock_og_tkhd.seen_w = (uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_W_OFF]
+                              | ((uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_W_OFF + 1u] << 8)
+                              | ((uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_W_OFF + 2u] << 16)
+                              | ((uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_W_OFF + 3u] << 24);
+        g_mock_og_tkhd.seen_h = (uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_H_OFF]
+                              | ((uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_H_OFF + 1u] << 8)
+                              | ((uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_H_OFF + 2u] << 16)
+                              | ((uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_H_OFF + 3u] << 24);
+    }
+    return 0u;
+}
+
 static void test_opengate_32_modes_and_guards(void)
 {
     uint32_t cnt = 0u;
     const zvp_opengate_site_t *sites = zvp_opengate_get_sites(&cnt);
-    assert(sites != NULL && cnt == ZVP_OPENGATE_SITE_COUNT && cnt == 37u);
+    assert(sites != NULL && cnt == ZVP_OPENGATE_SITE_COUNT && cnt == 26u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(sites[i].pa >= ZVP_OPENGATE_AVCAM_PA_BASE);
         assert(sites[i].len == 2u || sites[i].len == 4u);
@@ -4779,10 +4879,13 @@ static void test_opengate_32_modes_and_guards(void)
         assert(memcmp(sites[i].stock, sites[i].patched, sites[i].len) != 0);
         assert(sites[i].group == ZVP_OPENGATE_GRP_MODE10 ||
                sites[i].group == ZVP_OPENGATE_GRP_TIMING24P ||
-               sites[i].group == ZVP_OPENGATE_GRP_UNCROP);
+               sites[i].group == ZVP_OPENGATE_GRP_SYNCRC32 ||
+               sites[i].group == ZVP_OPENGATE_GRP_LCD_DESQ ||
+               sites[i].group == ZVP_OPENGATE_GRP_SPS_SAR32);
     }
 
     mock_og_reset();
+    memset(&g_mock_og_tkhd, 0, sizeof(g_mock_og_tkhd));
     zvp_opengate_platform_ops_t ops = {
         .phys_read = mock_og_phys_read,
         .phys_write = mock_og_phys_write
@@ -4796,8 +4899,8 @@ static void test_opengate_32_modes_and_guards(void)
     assert(zvp_opengate_sanitize_mode(1u) == ZVP_OPENGATE_MODE_OFF);
     assert(zvp_opengate_sanitize_mode(2u) == ZVP_OPENGATE_MODE_OFF);
     assert(zvp_opengate_sanitize_mode(3u) == ZVP_OPENGATE_MODE_OFF);
-    assert(zvp_opengate_sanitize_mode(4u) == ZVP_OPENGATE_MODE_BINNING_24P);
-    assert(zvp_opengate_sanitize_mode(5u) == ZVP_OPENGATE_MODE_BINNING_30P);
+    assert(zvp_opengate_sanitize_mode(4u) == ZVP_OPENGATE_MODE_OG32_24P);
+    assert(zvp_opengate_sanitize_mode(5u) == ZVP_OPENGATE_MODE_OG32_30P);
     assert(zvp_opengate_sanitize_mode(6u) == ZVP_OPENGATE_MODE_OFF);
     assert(zvp_opengate_sanitize_mode(255u) == ZVP_OPENGATE_MODE_OFF);
 
@@ -4811,68 +4914,158 @@ static void test_opengate_32_modes_and_guards(void)
 
     /* 2. ORIL 头不匹配必须拒绝任何写入 */
     g_mock_og.oril_hdr[0xB8] ^= 0x11u;
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) < 0);
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_24P) < 0);
     assert(ctx.last_err == ZVP_OPENGATE_ERR_ORIL_HDR);
     assert(g_mock_og.write_calls == 0u);
     mock_og_reset();
 
     /* 3. preflight 发现异常字节时必须零写入拒绝 */
     g_mock_og.site_buf[2][0] = 0xAAu;
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) < 0);
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_24P) < 0);
     assert(ctx.last_err == ZVP_OPENGATE_ERR_PREFLIGHT);
     assert(ctx.last_err_site == 2);
     assert(g_mock_og.write_calls == 0u);
 
-    /* 4. 开启 合并采样 24p：写入 Mode10(13) + Timing24p(4) + Uncrop(20) = 37 处 */
+    /* 4. 开启 OpenGate 3:2 24p：写入 Mode10(13) + Timing24p(4) + SyncRC32(1) + LCD(2) + SPS SAR(6) = 26 处 */
     mock_og_reset();
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) == 0);
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_24P) == 0);
     assert(zvp_opengate_is_enabled(&ctx));
-    assert(ctx.mode == ZVP_OPENGATE_MODE_BINNING_24P);
-    assert(ctx.last_written == 37u);
+    assert(ctx.mode == ZVP_OPENGATE_MODE_OG32_24P);
+    assert(ctx.last_written == 26u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(memcmp(g_mock_og.site_buf[i], sites[i].patched, sites[i].len) == 0);
     }
 
-    /* 5. 从 合并采样 24p 切至 合并采样 25/30p：仅恢复 Timing24p(4)，其余保持 */
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_30P) == 0);
-    assert(ctx.mode == ZVP_OPENGATE_MODE_BINNING_30P);
+    /* 5. 从 OpenGate 3:2 24p 切至 25/30p：仅恢复 Timing24p(4)，其余保持 */
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_30P) == 0);
+    assert(ctx.mode == ZVP_OPENGATE_MODE_OG32_30P);
     assert(ctx.last_written == 4u);
     for (uint32_t i = 0u; i < cnt; i++) {
         bool active = (sites[i].group == ZVP_OPENGATE_GRP_MODE10 ||
-                       sites[i].group == ZVP_OPENGATE_GRP_UNCROP);
+                       sites[i].group == ZVP_OPENGATE_GRP_SYNCRC32 ||
+                       sites[i].group == ZVP_OPENGATE_GRP_LCD_DESQ ||
+                       sites[i].group == ZVP_OPENGATE_GRP_SPS_SAR32);
         const uint8_t *exp = active ? sites[i].patched : sites[i].stock;
         assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
     }
 
-    /* 6. 写失败精确回滚至前一个有效状态 (合并采样 25/30p) */
+    /* 6. 写失败精确回滚至前一个有效状态 (OpenGate 3:2 25/30p) */
     g_mock_og.fail_write_site = 14; /* 位于 Group C (TIMING24P: 13..16) */
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) < 0);
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_24P) < 0);
     assert(ctx.last_err == ZVP_OPENGATE_ERR_WRITE_ROLLED);
     assert(ctx.last_err_site == 14);
-    assert(ctx.mode == ZVP_OPENGATE_MODE_BINNING_30P);
+    assert(ctx.mode == ZVP_OPENGATE_MODE_OG32_30P);
     for (uint32_t i = 0u; i < cnt; i++) {
         const uint8_t *exp = (sites[i].group == ZVP_OPENGATE_GRP_TIMING24P) ? sites[i].stock : sites[i].patched;
         assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
     }
 
-    /* 7. shutdown 完整还原全部 37 个位点回原厂，且写失败时返回负值并可重试还原 */
+    /* 7. shutdown 完整还原全部位点回原厂，且写失败时返回负值并可重试还原 */
     g_mock_og.fail_write_site = -1;
     assert(zvp_opengate_shutdown(&ctx) == 0);
     assert(!zvp_opengate_is_enabled(&ctx));
     assert(ctx.last_err == ZVP_OPENGATE_ERR_NONE);
-    assert(ctx.last_written == 33u);
+    assert(ctx.last_written == 22u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(memcmp(g_mock_og.site_buf[i], sites[i].stock, sites[i].len) == 0);
     }
 
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) == 0);
-    assert(ctx.last_written == 37u);
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_24P) == 0);
+    assert(ctx.last_written == 26u);
     g_mock_og.fail_write_site = 1;
     assert(zvp_opengate_shutdown(&ctx) < 0);
     assert(ctx.last_err == ZVP_OPENGATE_ERR_WRITE_ROLLED);
     g_mock_og.fail_write_site = -1;
     assert(zvp_opengate_shutdown(&ctx) == 0);
-    assert(ctx.last_written == 37u);
+    assert(ctx.last_written == 26u);
+
+    /* 8. libmpr.so tkhd 3:2 DAR (1920x1080 -> 1920x1280) 钩子与纯逻辑判定测试 */
+    assert(!zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OFF, 0u,
+                                                 ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, false));
+    assert(zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_30P, 0u,
+                                                ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, false));
+    assert(zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_24P, 1u,
+                                                ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, false));
+    assert(!zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_30P, 2u,
+                                                 ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, false));
+    assert(!zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_30P, 0u,
+                                                 0u, 0u, false));
+    assert(!zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_30P, 0u,
+                                                 ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, true));
+
+    static const uint8_t stock_tkhd_prolog[8] = {
+        0x2Du, 0xE9u, 0xF0u, 0x4Fu, 0xB7u, 0xB0u, 0x04u, 0xAFu
+    };
+    memset(&g_mock_og_tkhd, 0, sizeof(g_mock_og_tkhd));
+    g_mock_og_tkhd.fake_base = 0x07100000u;
+    memcpy(g_mock_og_tkhd.prologue, stock_tkhd_prolog, 8u);
+    zvp_opengate_host_set_tkhd_cb(mock_og_orig_tkhd_ser, &g_mock_og_tkhd.resume_slot);
+
+    zvp_opengate_platform_ops_t full_ops = {
+        .phys_read        = mock_og_phys_read,
+        .phys_write       = mock_og_phys_write,
+        .find_module_base = mock_og_find_base,
+        .read_mem         = mock_og_read_mem,
+        .write_mem        = mock_og_write_mem,
+        .is_bypassed      = mock_og_is_bypassed,
+        .log_msg          = NULL
+    };
+
+    /* 序言不匹配必须拒绝挂载 */
+    g_mock_og_tkhd.prologue[0] ^= 0xFFu;
+    zvp_opengate_init(&ctx, &full_ops);
+    assert(!ctx.tkhd_hook_installed);
+
+    /* 序言匹配时挂载成功并填入正确恢复地址 */
+    memcpy(g_mock_og_tkhd.prologue, stock_tkhd_prolog, 8u);
+    assert(zvp_opengate_ensure_tkhd_hook(&ctx) == 0);
+    assert(ctx.tkhd_hook_installed);
+    assert(*g_mock_og_tkhd.resume_slot ==
+           ((uint32_t)(g_mock_og_tkhd.fake_base + ZVP_OPENGATE_LIBMPR_TKHD_OFF + 8u) | 1u));
+
+    /* OFF 态调用透传 1920x1080 不改写 */
+    uint8_t desc[0x68];
+    memset(desc, 0, sizeof(desc));
+    desc[0] = 0u;
+    mock_og_wr32(desc + ZVP_OPENGATE_TKHD_DESC_W_OFF, ZVP_OPENGATE_FP16_1920);
+    mock_og_wr32(desc + ZVP_OPENGATE_TKHD_DESC_H_OFF, ZVP_OPENGATE_FP16_1080);
+    assert(zvp_opengate_hook_tkhd_ser(0u, 0u, 0u, 0u, desc, 0u, 0u) == 0u);
+    assert(g_mock_og_tkhd.seen_w == ZVP_OPENGATE_FP16_1920);
+    assert(g_mock_og_tkhd.seen_h == ZVP_OPENGATE_FP16_1080);
+    assert(ctx.tkhd_hook_rewrites == 0u);
+
+    /* 开启 OpenGate 3:2 后：调用期间改写为 1920x1280，返回后恢复原 desc+0x60 */
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_30P) == 0);
+    assert(zvp_opengate_hook_tkhd_ser(0u, 0u, 0u, 0u, desc, 0u, 0u) == 0u);
+    assert(g_mock_og_tkhd.seen_w == ZVP_OPENGATE_FP16_1920);
+    assert(g_mock_og_tkhd.seen_h == ZVP_OPENGATE_FP16_1280);
+    assert(ctx.tkhd_hook_rewrites == 1u);
+    assert(desc[ZVP_OPENGATE_TKHD_DESC_H_OFF + 2u] == 0x38u &&
+           desc[ZVP_OPENGATE_TKHD_DESC_H_OFF + 3u] == 0x04u);
+
+    /* 音轨/元数据轨 (0x0) 与 bypass 态不得改写 */
+    uint8_t audio_desc[0x68];
+    memset(audio_desc, 0, sizeof(audio_desc));
+    assert(zvp_opengate_hook_tkhd_ser(0u, 0u, 0u, 0u, audio_desc, 0u, 0u) == 0u);
+    assert(g_mock_og_tkhd.seen_w == 0u && g_mock_og_tkhd.seen_h == 0u);
+    assert(ctx.tkhd_hook_rewrites == 1u);
+
+    g_mock_og_tkhd.bypassed = true;
+    assert(zvp_opengate_hook_tkhd_ser(0u, 0u, 0u, 0u, desc, 0u, 0u) == 0u);
+    assert(g_mock_og_tkhd.seen_h == ZVP_OPENGATE_FP16_1080);
+    assert(ctx.tkhd_hook_rewrites == 1u);
+
+    /* 卸载钩子完整还原原厂 8 字节序言 */
+    assert(zvp_opengate_shutdown(&ctx) == 0);
+    zvp_opengate_uninstall_tkhd_hook(&ctx);
+    assert(!ctx.tkhd_hook_installed);
+    assert(memcmp(g_mock_og_tkhd.prologue, stock_tkhd_prolog, 8u) == 0);
+
+    /* 9. Issue #47 试运行熔断标志判定测试 */
+    assert(!zvp_hires_trial_should_downgrade(0u, ZVP_HIRES_MODE_HD_8B_420_100M, ZVP_OPENGATE_MODE_OG32_30P));
+    assert(!zvp_hires_trial_should_downgrade(ZVP_HIRES_TRIAL_FLAG_PENDING, ZVP_HIRES_MODE_OFF, ZVP_OPENGATE_MODE_OFF));
+    assert(zvp_hires_trial_should_downgrade(ZVP_HIRES_TRIAL_FLAG_PENDING, ZVP_HIRES_MODE_OFF, ZVP_OPENGATE_MODE_OG32_30P));
+    assert(zvp_hires_trial_should_downgrade(ZVP_HIRES_TRIAL_FLAG_PENDING, ZVP_HIRES_MODE_49K_150M, ZVP_OPENGATE_MODE_OFF));
 }
 #endif /* ZVP_FEAT_HIRES */
 
@@ -8169,9 +8362,16 @@ static void test_pb_focus_reopen_skip_and_remove_quiet(void)
     bool canceled = false;
     bool cleared = false;
 
-    /* (a) 命中待读队列：立即取消待读并开启 300ms 静默窗 */
-    zvp_pbf_queue_note_open(&q, jpg_a, 0x10);
-    assert(zvp_pbf_queue_note_remove(&q, jpg_a_slash, 1000u, &canceled, &cleared));
+    /* (a) 写模式打开 (mode & 2 != 0) 必须被忽略，防止写盘/改写触发读卡 (#154) */
+    zvp_pbf_queue_note_open(&q, jpg_a, 0x02);
+    zvp_pbf_queue_note_open(&q, jpg_a, 0x06);
+    assert(!zvp_pbf_queue_take(&q, 900u, out_path, sizeof(out_path), &out_mode,
+                               &want_clear, clear_path, sizeof(clear_path),
+                               &quiet_suppressed));
+
+    /* (b) 命中待读队列：立即取消待读并开启静默窗（即使删的是另一路径） */
+    zvp_pbf_queue_note_open(&q, jpg_a, 0x11);
+    assert(zvp_pbf_queue_note_remove(&q, jpg_b, 1000u, &canceled, &cleared));
     assert(canceled && !cleared);
     assert(q.remove_quiet_until_ms == 1000u + ZVP_PB_FOCUS_REMOVE_QUIET_MS);
     assert(!zvp_pbf_queue_take(&q, 1050u, out_path, sizeof(out_path), &out_mode,
@@ -8179,42 +8379,42 @@ static void test_pb_focus_reopen_skip_and_remove_quiet(void)
                                &quiet_suppressed));
     assert(!quiet_suppressed);
 
-    /* (b) 先出队激活 jpg_a，再删 jpg_a，同时紧接着预打开 jpg_b：
+    /* (c) 先出队激活 jpg_a，再删 jpg_a，同时紧接着预打开 jpg_b：
      * 必须优先立即放行清框（不受静默窗阻断），并把 jpg_b 暂缓到静默窗结束后再读。 */
-    zvp_pbf_queue_note_open(&q, jpg_a, 0x02);
-    assert(zvp_pbf_queue_take(&q, 1400u, out_path, sizeof(out_path), &out_mode,
+    zvp_pbf_queue_note_open(&q, jpg_a, 0x01);
+    assert(zvp_pbf_queue_take(&q, 2300u, out_path, sizeof(out_path), &out_mode,
                               &want_clear, clear_path, sizeof(clear_path),
                               &quiet_suppressed));
-    assert(!want_clear && out_mode == 0x02);
+    assert(!want_clear && out_mode == 0x01);
 
-    assert(zvp_pbf_queue_note_remove(&q, jpg_a, 2000u, &canceled, &cleared));
+    assert(zvp_pbf_queue_note_remove(&q, jpg_a_slash, 3000u, &canceled, &cleared));
     assert(!canceled && cleared);
-    zvp_pbf_queue_note_open(&q, jpg_b, 0x04);
+    zvp_pbf_queue_note_open(&q, jpg_b, 0x05);
 
-    assert(zvp_pbf_queue_take(&q, 2010u, out_path, sizeof(out_path), &out_mode,
+    assert(zvp_pbf_queue_take(&q, 3010u, out_path, sizeof(out_path), &out_mode,
                               &want_clear, clear_path, sizeof(clear_path),
                               &quiet_suppressed));
     assert(want_clear);
-    assert(strcmp(clear_path, jpg_a) == 0);
+    assert(strcmp(clear_path, jpg_a_slash) == 0);
 
-    /* 2050ms 处于 [2000, 2300) 静默窗内：阻止对 jpg_b 读卡 */
-    assert(!zvp_pbf_queue_take(&q, 2050u, out_path, sizeof(out_path), &out_mode,
+    /* 3500ms 处于 [3000, 4200) 静默窗内：阻止对 jpg_b 读卡 */
+    assert(!zvp_pbf_queue_take(&q, 3500u, out_path, sizeof(out_path), &out_mode,
                                &want_clear, clear_path, sizeof(clear_path),
                                &quiet_suppressed));
     assert(quiet_suppressed);
 
-    /* 2300ms 静默窗期满：正常出队 jpg_b 并透传 open mode */
-    assert(zvp_pbf_queue_take(&q, 2300u, out_path, sizeof(out_path), &out_mode,
+    /* 4200ms 静默窗期满：正常出队 jpg_b 并透传 open mode */
+    assert(zvp_pbf_queue_take(&q, 4200u, out_path, sizeof(out_path), &out_mode,
                               &want_clear, clear_path, sizeof(clear_path),
                               &quiet_suppressed));
-    assert(!want_clear && !quiet_suppressed && out_mode == 0x04);
+    assert(!want_clear && !quiet_suppressed && out_mode == 0x05);
     assert(strcmp(out_path, jpg_b) == 0);
 
-    /* (c) 连续删除时再次命中待读，顺延静默窗 */
-    zvp_pbf_queue_note_open(&q, jpg_b, 0x08);
-    assert(zvp_pbf_queue_note_remove(&q, jpg_b, 2400u, &canceled, &cleared));
+    /* (d) 连续删除时再次命中待读，顺延静默窗 */
+    zvp_pbf_queue_note_open(&q, jpg_b, 0x09);
+    assert(zvp_pbf_queue_note_remove(&q, jpg_b, 4400u, &canceled, &cleared));
     assert(canceled && cleared);
-    assert(q.remove_quiet_until_ms == 2400u + ZVP_PB_FOCUS_REMOVE_QUIET_MS);
+    assert(q.remove_quiet_until_ms == 4400u + ZVP_PB_FOCUS_REMOVE_QUIET_MS);
 }
 #endif /* ZVP_FEAT_PB_FOCUS */
 
@@ -9579,6 +9779,9 @@ static void test_dexp_state_machine_and_fallback(void)
     assert(oi.pixel_x_dimension == 64u && oi.pixel_y_dimension == 48u);
     assert(strcmp(oi.software, ZVP_DEXP_SOFTWARE_TAG) == 0);
     assert(oi.orientation == 1u);
+
+    /* RGB565 紧凑鬼影尺寸校验 */
+    assert(ctx.ghost_w > 0u && ctx.ghost_h > 0u);
 
     uint8_t *d1 = NULL, *d2 = NULL, *dout = NULL;
     int w1 = 0, h1 = 0, w2 = 0, h2 = 0, wo = 0, ho = 0;
@@ -11943,7 +12146,6 @@ int main(void)
         /* INI 序列化与解析往返 */
         sh.cfg.wifi_mode = ZVP_SHARE_WIFI_STA;
         snprintf(sh.cfg.sta_ssid, sizeof(sh.cfg.sta_ssid), "StudioWiFi");
-        snprintf(sh.cfg.localsend_alias, sizeof(sh.cfg.localsend_alias), "My-ZVE10");
         snprintf(sh.cfg.ftp_url, sizeof(sh.cfg.ftp_url), "ftp://192.168.1.9:2121");
         snprintf(sh.cfg.ftp_remote_dir, sizeof(sh.cfg.ftp_remote_dir), "dcim/out");
         sh.cfg.ftp_enabled = 1u;
@@ -11957,7 +12159,6 @@ int main(void)
         assert(zvp_share_config_parse_ini(&parsed, ini, ilen) == 0);
         assert(parsed.wifi_mode == ZVP_SHARE_WIFI_STA);
         assert(strcmp(parsed.sta_ssid, "StudioWiFi") == 0);
-        assert(strcmp(parsed.localsend_alias, "My-ZVE10") == 0);
         assert(parsed.ftp_auto_push == 1u && parsed.ftp_include_raw == 0u);
 
         /* FTP 过滤与 URL 构造 */
@@ -11980,35 +12181,12 @@ int main(void)
         assert(zvp_share_build_etag("A:/DCIM/100MSDCF/DSC0001.JPG", 4097u, e3, sizeof(e3)) > 4u);
         assert(strcmp(e1, e2) == 0 && strcmp(e1, e3) != 0);
 
-        /* LocalSend v2 info / announce JSON 与对端设备表维护 */
+        /* 综合状态 JSON */
         snprintf(sh.active_ip, sizeof(sh.active_ip), "192.168.43.1");
         char jbuf[512];
-        size_t lj = zvp_share_build_localsend_info_json(&sh, jbuf, sizeof(jbuf));
-        assert(lj > 0u && strstr(jbuf, "\"version\":\"2.0\"") != NULL);
-        assert(strstr(jbuf, "\"alias\":\"My-ZVE10\"") != NULL);
-        size_t aj = zvp_share_build_localsend_announce_json(&sh, true, jbuf, sizeof(jbuf));
-        assert(aj > 0u && strstr(jbuf, "\"announce\":true") != NULL);
-        size_t rj = zvp_share_build_localsend_announce_json(&sh, false, jbuf, sizeof(jbuf));
-        assert(rj > 0u && strstr(jbuf, "\"announce\":false") != NULL);
-
-        const char *peer_msg = "{\"alias\":\"iPhone-15\",\"version\":\"2.0\",\"deviceModel\":\"iPhone\","
-                               "\"fingerprint\":\"fp-phone-1\",\"port\":53317,\"protocol\":\"https\",\"announce\":true}";
-        zvp_share_ls_peer_t pr;
-        bool is_ann = false;
-        assert(zvp_share_parse_localsend_peer(peer_msg, strlen(peer_msg), "192.168.43.10", 1000u, &pr, &is_ann));
-        assert(is_ann && strcmp(pr.alias, "iPhone-15") == 0 && strcmp(pr.ip, "192.168.43.10") == 0);
-        assert(pr.port == 53317u && pr.https == 1u);
-        zvp_share_upsert_localsend_peer(&sh, &pr);
-        assert(sh.ls_peer_count == 1u);
-        /* 同一 fingerprint 去重更新不重复计数 */
-        pr.last_seen_ms = 2000u;
-        zvp_share_upsert_localsend_peer(&sh, &pr);
-        assert(sh.ls_peer_count == 1u && sh.ls_peers[0].last_seen_ms == 2000u);
-
         size_t sj = zvp_share_build_status_json(&sh, jbuf, sizeof(jbuf));
         assert(sj > 0u && strstr(jbuf, "\"http_kbps\":") != NULL);
-        assert(strstr(jbuf, "\"localsend_enabled\":1") != NULL);
-        assert(strstr(jbuf, "\"localsend_peers\":1") != NULL);
+        assert(strstr(jbuf, "\"ftp_enabled\":1") != NULL);
 
         /* Issue #145: 超过 512 文件不截断 + FAT 日期解码 + 按拍摄日期倒序混排与日期过滤 */
         {
@@ -12088,7 +12266,6 @@ int main(void)
         sh.busy = true;
         sh.state = ZVP_SHARE_READY;
         sh.http_running = true;
-        sh.ls_running = true;
         sh.ftp_uploading = true;
         snprintf(sh.active_ip, sizeof(sh.active_ip), "192.168.1.49");
         snprintf(sh.active_ssid, sizeof(sh.active_ssid), "B10-2306");
@@ -12096,13 +12273,13 @@ int main(void)
         sh.cfg.wifi_mode = ZVP_SHARE_WIFI_STA;
         zvp_share_mark_quiesced(&sh);
         assert(sh.state == ZVP_SHARE_OFF && !sh.desired_enabled && !sh.busy);
-        assert(!sh.http_running && !sh.ls_running && !sh.ftp_uploading);
-        assert(sh.active_ip[0] == '\0' && sh.active_ssid[0] == '\0' && sh.ls_peer_count == 0u);
+        assert(!sh.http_running && !sh.ftp_uploading);
+        assert(sh.active_ip[0] == '\0' && sh.active_ssid[0] == '\0');
         assert(sh.cfg.wifi_mode == ZVP_SHARE_WIFI_STA && strcmp(sh.cfg.sta_ssid, "B10-2306") == 0);
 
         /* 复位回到默认待机 */
         assert(zvp_share_full_reset(&sh) == 0 && sh.state == ZVP_SHARE_OFF);
-        assert(sh.cfg.wifi_mode == ZVP_SHARE_WIFI_AP && sh.ls_peer_count == 0u);
+        assert(sh.cfg.wifi_mode == ZVP_SHARE_WIFI_AP);
     }
 #endif
     printf("[通过] zvp 全部核心逻辑单元测试通过！\n");

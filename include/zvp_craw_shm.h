@@ -99,6 +99,31 @@ extern "C" {
 #define ZVP_AVCAM_EXT_SPL_CAP_S23   0x6458708Cu /* SplitCapController::slot[23] */
 #define ZVP_AVCAM_EXT_ORIG_SPL_CAP_S23 0x63773D59u
 
+/* HEAD0 (0xF3000478) 清零调用链 .data VTable 槽位 (均调用 0x63d08dc6 -> 0x63d08bf4 -> 0x63d08ae6 -> 0x63d0bfe6) */
+#define ZVP_AVCAM_H478_EE_S20       0x64586F68u /* EEController::slot[20] */
+#define ZVP_AVCAM_ORIG_H478_EE_S20  0x63D091CFu
+
+#define ZVP_AVCAM_H478_SPL_EE_S20   0x645870E8u /* SplitEEController::slot[20] */
+#define ZVP_AVCAM_ORIG_H478_SPL_EE_S20 0x63D091CFu
+
+#define ZVP_AVCAM_H478_DEV_S20      0x64586EF8u /* DevelopController::slot[20] */
+#define ZVP_AVCAM_ORIG_H478_DEV_S20 0x63D08F05u
+
+#define ZVP_AVCAM_H478_NR_S20       0x64586FC8u /* NRController::slot[20] */
+#define ZVP_AVCAM_ORIG_H478_NR_S20  0x63D09595u
+
+#define ZVP_LIRO_H478_EE_S20        0u
+#define ZVP_LIRO_H478_SPL_EE_S20    1u
+#define ZVP_LIRO_H478_DEV_S20       2u
+#define ZVP_LIRO_H478_NR_S20        3u
+#define ZVP_LIRO_H478_COUNT         4u
+
+/* 同步帧启动前置钩子槽位 (位于 EEController::Start 内部，零栈参，用于零竞态同步 0xF3000478) */
+#define ZVP_AVCAM_SYNC_HEAD_S4      0x64587350u /* Camera::CamCore::CamHead::slot[4] */
+#define ZVP_AVCAM_ORIG_SYNC_HEAD_S4 0x63D0BFC9u
+#define ZVP_AVCAM_SYNC_IIF_S4       0x645875D0u /* Camera::CamCore::Iif::slot[4] */
+#define ZVP_AVCAM_ORIG_SYNC_IIF_S4  0x6377684Du
+
 #define ZVP_AVCAM_DFE_ISR_SLOTS     0x64138388u /* 4 * 16B */
 
 /* 运行模式与标志位 */
@@ -112,6 +137,20 @@ typedef enum zvp_craw_liro_mode {
 #define ZVP_CRAW_FLAG_OVERRIDE_RDC  (1u << 0)
 #define ZVP_CRAW_FLAG_OVERRIDE_RING (1u << 1)
 #define ZVP_CRAW_FLAG_COUNT_ISR     (1u << 2)
+#define ZVP_CRAW_FLAG_W0_OPENGATE   (1u << 15) /* Mode 10 (0x44) 3:2 片门全开 2016x1336 */
+
+/* RAW_W0 几何规格常量 (16:9 HD 30P vs 3:2 Mode 10 片门全开) */
+#define ZVP_CRAW_W0_HD_W            2016u
+#define ZVP_CRAW_W0_HD_H            1134u
+#define ZVP_CRAW_W0_HD_VBLKS        71441u      /* (2016 * 1134) / 32 - 1 */
+#define ZVP_CRAW_W0_HD_CRAW_STRIDE  0x0022F000u /* 2,289,664 B (1 B/px = 2,286,144 B) */
+#define ZVP_CRAW_W0_HD_UNCOMP_STRIDE 0x0045D000u /* 4,575,232 B (2 B/px = 4,572,288 B) */
+
+#define ZVP_CRAW_W0_OG_W            2016u
+#define ZVP_CRAW_W0_OG_H            1336u
+#define ZVP_CRAW_W0_OG_VBLKS        84167u      /* (2016 * 1336) / 32 - 1 */
+#define ZVP_CRAW_W0_OG_CRAW_STRIDE  0x00292000u /* 2,695,168 B (1 B/px = 2,693,376 B) */
+#define ZVP_CRAW_W0_OG_UNCOMP_STRIDE 0x00524000u /* 5,390,336 B (2 B/px = 5,386,752 B) */
 
 #define ZVP_CRAW_HOOK_BIT_SEQ       (1u << 0)
 #define ZVP_CRAW_HOOK_BIT_RDCW0_S7  (1u << 1)
@@ -237,6 +276,9 @@ typedef struct zvp_liro_dispatch_header {
     uint32_t version;
     uint32_t entries[ZVP_LIRO_TBL_COUNT];
     uint32_t ext_entries[ZVP_LIRO_EXT_COUNT];
+    uint32_t h478_entries[ZVP_LIRO_H478_COUNT];
+    uint32_t sync_head_s4_entry;
+    uint32_t sync_iif_s4_entry;
 } zvp_liro_dispatch_header_t;
 
 typedef struct zvp_craw_dbg {

@@ -1745,9 +1745,8 @@ static void *share_worker_thread(void *arg)
         }
     } else {
         /* 严格按先应用层服务后网卡下电顺序关闭，避免断网后 libcurl/socket 阻塞在 pthread_join */
-        zvp_logf("[share] async stop begin: stopping ftp/ls/http");
+        zvp_logf("[share] async stop begin: stopping ftp/http");
         if (ctx->ops.ftp_stop) ctx->ops.ftp_stop();
-        if (ctx->ops.ls_stop)  ctx->ops.ls_stop();
         if (ctx->ops.http_stop) ctx->ops.http_stop();
         zvp_logf("[share] async stop services done, powering down Wi-Fi");
         int rc = share_plat_wifi_down();
@@ -1825,7 +1824,6 @@ static void share_plat_shutdown_internal(bool allow_fork)
         s_worker_active = false;
     }
     zvp_share_ftp_stop();
-    zvp_share_localsend_stop();
     zvp_share_http_stop();
     (void)share_plat_wifi_down_ex(allow_fork);
     __atomic_store_n(&s_worker_cancel, false, __ATOMIC_RELEASE);
@@ -2264,8 +2262,6 @@ int zvp_bridge_init_share_ops(zvp_share_platform_ops_t *out_ops)
     out_ops->import_sd_wifi_conf = share_plat_import_sd_wifi_conf;
     out_ops->http_start       = zvp_share_http_start;
     out_ops->http_stop        = zvp_share_http_stop;
-    out_ops->ls_start         = zvp_share_localsend_start;
-    out_ops->ls_stop          = zvp_share_localsend_stop;
     out_ops->ftp_start        = zvp_share_ftp_start;
     out_ops->ftp_stop         = zvp_share_ftp_stop;
     out_ops->ftp_enqueue      = zvp_share_ftp_enqueue;

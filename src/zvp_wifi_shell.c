@@ -11,6 +11,7 @@
 
 #if !defined(ZVP_HOST_TEST)
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <net/if.h>
@@ -484,16 +485,160 @@ static void ws_kill_pid_safe(const char *pid_file)
     pid_t pid = ws_read_pid_file(pid_file);
     if (pid > 1) {
         (void)kill(pid, SIGTERM);
-        usleep(100000);
-        (void)kill(pid, SIGKILL);
+        for (int i = 0; i < 4; ++i) {
+            usleep(50000);
+            if (kill(pid, 0) != 0 && errno == ESRCH) {
+                break;
+            }
+        }
+        if (kill(pid, 0) == 0 || errno == EPERM) {
+            (void)kill(pid, SIGKILL);
+            (void)waitpid(pid, NULL, WNOHANG);
+        }
     }
     if (pid_file) {
         (void)unlink(pid_file);
     }
 }
 
-static int ws_run_argv_wait(char *const argv[], int timeout_ms)
+static void ws_kill_stray_daemons(void)
 {
+    DIR *d = opendir("/proc");
+    if (!d) return;
+
+    pid_t self_pid = getpid();
+    pid_t pids[12];
+    int count = 0;
+    struct dirent *ent = NULL;
+    while ((ent = readdir(d)) != NULL && count < 12) {
+        if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+        pid_t pid = (pid_t)atoi(ent->d_name);
+        if (pid <= 1 || pid == self_pid) continue;
+
+        char comm_path[64];
+        snprintf(comm_path, sizeof(comm_path), "/proc/%d/comm", (int)pid);
+        char comm[32];
+        if (ws_read_small_text(comm_path, comm, sizeof(comm)) <= 0) continue;
+        ws_trim_inplace(comm);
+        if (strcmp(comm, "pump") == 0) {
+            pids[count++] = pid;
+            continue;
+        }
+        if (strcmp(comm, "wpa_supplicant") == 0 || strcmp(comm, "dhcpd") == 0) {
+            char cmd_path[64];
+            snprintf(cmd_path, sizeof(cmd_path), "/proc/%d/cmdline", (int)pid);
+            int fd = open(cmd_path, O_RDONLY);
+            if (fd >= 0) {
+                char buf[256];
+                ssize_t n = read(fd, buf, sizeof(buf) - 1u);
+                close(fd);
+                if (n > 0) {
+                    for (ssize_t k = 0; k < n; ++k) {
+                        if (buf[k] == '\0') buf[k] = ' ';
+                    }
+                    buf[n] = '\0';
+                    if (strstr(buf, "zvp_sta.conf") != NULL ||
+                        strstr(buf, "zvp_p2p.conf") != NULL ||
+                        strstr(buf, "zvp_dhcpd.conf") != NULL) {
+                        pids[count++] = pid;
+                    }
+                }
+            }
+        }
+    }
+    closedir(d);
+
+    if (count == 0) return;
+    for (int i = 0; i < count; ++i) {
+        (void)kill(pids[i], SIGTERM);
+    }
+    for (int step = 0; step < 4; ++step) {
+        bool any = false;
+        for (int i = 0; i < count; ++i) {
+            if (pids[i] > 1 && (kill(pids[i], 0) == 0 || errno == EPERM)) {
+                any = true;
+            } else {
+                pids[i] = -1;
+            }
+        }
+        if (!any) return;
+        usleep(50000);
+    }
+    for (int i = 0; i < count; ++i) {
+        if (pids[i] > 1) {
+            (void)kill(pids[i], SIGKILL);
+        }
+    }
+}
+
+static void ws_set_if_down(const char *ifname)
+{
+    if (!ifname || !ifname[0]) return;
+    char fpath[64];
+    snprintf(fpath, sizeof(fpath), "/sys/class/net/%s/flags", ifname);
+    if (!ws_file_readable(fpath)) return;
+
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s < 0) return;
+    ws_set_cloexec(s);
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    ws_copy_safe_trunc(ifr.ifr_name, sizeof(ifr.ifr_name), ifname);
+    if (syscall(SYS_ioctl, s, (unsigned long)SIOCGIFFLAGS, &ifr) == 0) {
+        if (ifr.ifr_flags & IFF_UP) {
+            ifr.ifr_flags &= (short)~IFF_UP;
+            (void)syscall(SYS_ioctl, s, (unsigned long)SIOCSIFFLAGS, &ifr);
+        }
+    }
+    close(s);
+}
+
+static uint32_t ws_loaded_wlan_kmod_mask(void)
+{
+    static const char *const k_mods[5] = {
+        "/sys/module/bcmdhd",
+        "/sys/module/mmcioWrapper",
+        "/sys/module/mmc_core",
+        "/sys/module/cfg80211",
+        "/sys/module/compat",
+    };
+    uint32_t mask = 0u;
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        if (access(k_mods[i], F_OK) == 0) {
+            mask |= (1u << i);
+        }
+    }
+    return mask;
+}
+
+static int ws_rmmod_with_retry(const char *mod_name, const char *sys_path, int max_tries)
+{
+#if defined(__linux__) && defined(SYS_delete_module)
+    if (access(sys_path, F_OK) != 0) {
+        return 0;
+    }
+    int last_rc = 0;
+    for (int i = 0; i < max_tries; ++i) {
+        errno = 0;
+        long rc = syscall(SYS_delete_module, mod_name, O_NONBLOCK);
+        last_rc = (rc == 0) ? 0 : -(errno > 0 ? errno : EFAULT);
+        if (last_rc == 0 || last_rc == -ENOENT || access(sys_path, F_OK) != 0) {
+            return 0;
+        }
+        usleep(50000);
+    }
+    return last_rc;
+#else
+    (void)mod_name; (void)sys_path; (void)max_tries;
+    return -ENOSYS;
+#endif
+}
+
+static int ws_run_argv_wait(const zvp_wifi_shell_ctx_t *ctx, char *const argv[], int timeout_ms)
+{
+    if (ctx && __atomic_load_n(&ctx->stop_req, __ATOMIC_ACQUIRE)) {
+        return -ECANCELED;
+    }
     pid_t pid = fork();
     if (pid < 0) {
         return -errno;
@@ -516,6 +661,13 @@ static int ws_run_argv_wait(char *const argv[], int timeout_ms)
     int elapsed = 0;
     int status = 0;
     while (elapsed < timeout_ms) {
+        if (ctx && __atomic_load_n(&ctx->stop_req, __ATOMIC_ACQUIRE)) {
+            (void)kill(pid, SIGTERM);
+            usleep(50000);
+            (void)kill(pid, SIGKILL);
+            (void)waitpid(pid, &status, WNOHANG);
+            return -ECANCELED;
+        }
         pid_t r = waitpid(pid, &status, WNOHANG);
         if (r == pid) {
             return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
@@ -571,7 +723,7 @@ static int ws_recv_exact(int fd, void *buf, size_t len, const zvp_wifi_shell_ctx
             return -1;
         }
         struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
-        int pr = poll(&pfd, 1, 1000);
+        int pr = poll(&pfd, 1, 200);
         if (pr < 0) {
             if (errno == EINTR) continue;
             return -1;
@@ -597,7 +749,7 @@ static int ws_recv_line(int fd, char *out, size_t cap, const zvp_wifi_shell_ctx_
             return -1;
         }
         struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
-        int pr = poll(&pfd, 1, 500);
+        int pr = poll(&pfd, 1, 200);
         if (pr < 0) {
             if (errno == EINTR) continue;
             return -1;
@@ -726,6 +878,10 @@ typedef int (*fn_wlan_pm_t)(int, uint8_t *);
 typedef int (*fn_wlan_start_t)(bool, uint8_t, uint8_t);
 typedef int (*fn_wlan_stop_t)(bool);
 typedef int (*fn_wlan_fini_t)(void);
+typedef int (*fn_wlan_port_stop_bcm_t)(void);
+
+static pthread_mutex_t s_ws_ctl_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile long   s_ws_server_os_tid = 0;
 
 static void *ws_open_wlan_resource(void)
 {
@@ -737,6 +893,51 @@ static void *ws_open_wlan_resource(void)
         h = dlopen("/usr/lib/libWlanResource.so", RTLD_LAZY);
     }
     return h;
+}
+
+static void ws_wifi_power_down(zvp_wifi_shell_ctx_t *ctx)
+{
+    if (!ctx || !ctx->wlan_started_by_us) {
+        return;
+    }
+    ws_kill_pid_safe("/tmp_network/run/zvp_dhcpd.pid");
+    ws_kill_pid_safe("/tmp_network/run/zvp_wpa.pid");
+    ws_kill_stray_daemons();
+
+    ws_set_if_down("p2p-p2p0-0");
+    ws_set_if_down("p2p0");
+    ws_set_if_down("wlan0");
+
+    uint32_t pre_mask = ws_loaded_wlan_kmod_mask();
+    void *h = ws_open_wlan_resource();
+    fn_wlan_stop_t fn_stop = h ? (fn_wlan_stop_t)dlsym(h, "_Z8stopWlanb") : NULL;
+    fn_wlan_port_stop_bcm_t fn_pstop =
+        h ? (fn_wlan_port_stop_bcm_t)dlsym(h, "_Z25setPortToStopWlan_bcm4339v") : NULL;
+    fn_wlan_fini_t fn_fini = h ? (fn_wlan_fini_t)dlsym(h, "_Z12finalizeWlanv") : NULL;
+
+    int src = fn_stop ? fn_stop(false) : -1;
+
+    static const struct { const char *name; const char *sys; } k_unload[5] = {
+        { "bcmdhd",       "/sys/module/bcmdhd"       },
+        { "mmcioWrapper", "/sys/module/mmcioWrapper" },
+        { "mmc_core",     "/sys/module/mmc_core"     },
+        { "cfg80211",     "/sys/module/cfg80211"     },
+        { "compat",       "/sys/module/compat"       },
+    };
+    int rcs[5] = { 0, 0, 0, 0, 0 };
+    for (int i = 0; i < 5; ++i) {
+        rcs[i] = ws_rmmod_with_retry(k_unload[i].name, k_unload[i].sys, 8);
+    }
+
+    int prc = fn_pstop ? fn_pstop() : -ENOSYS;
+    int frc = fn_fini ? fn_fini() : -1;
+    uint32_t rem_mask = ws_loaded_wlan_kmod_mask();
+
+    ws_logf(ctx, "[wifi_shell] hw_down: pre=0x%x stop=%d rmmod=(%d,%d,%d,%d,%d) pstop=%d fini=%d rem=0x%x",
+            (unsigned)pre_mask, src, rcs[0], rcs[1], rcs[2], rcs[3], rcs[4], prc, frc, (unsigned)rem_mask);
+    ctx->wlan_started_by_us = false;
+    ctx->local_ip[0] = '\0';
+    ctx->local_if[0] = '\0';
 }
 
 static void ws_load_conf_sources(zvp_wifi_shell_ctx_t *ctx)
@@ -886,7 +1087,7 @@ static int ws_wifi_bringup(zvp_wifi_shell_ctx_t *ctx)
             "-f/tmp_network/zvp_wpa.log",
             NULL
         };
-        int wrc = ws_run_argv_wait(wpa_sta_argv, 5000);
+        int wrc = ws_run_argv_wait(ctx, wpa_sta_argv, 5000);
         ws_logf(ctx, "[wifi_shell] STA wpa_supplicant start rc=%d", wrc);
         if (wrc == 0 || ws_file_readable("/tmp_network/run/wpa_supplicant/wlan0")) {
             bool associated = false;
@@ -924,7 +1125,7 @@ static int ws_wifi_bringup(zvp_wifi_shell_ctx_t *ctx)
                     "-h", "ZVE10",
                     NULL
                 };
-                int prc = ws_run_argv_wait(pump_argv, 8000);
+                int prc = ws_run_argv_wait(ctx, pump_argv, 8000);
                 ws_logf(ctx, "[wifi_shell] STA pump rc=%d", prc);
                 for (int t = 0; t < 30 && !__atomic_load_n(&ctx->stop_req, __ATOMIC_ACQUIRE); ++t) {
                     if (ws_detect_local_ipv4(ctx->local_ip, sizeof(ctx->local_ip),
@@ -983,7 +1184,7 @@ static int ws_wifi_bringup(zvp_wifi_shell_ctx_t *ctx)
         "-f/tmp_network/zvp_wpa.log",
         NULL
     };
-    int drc = ws_run_argv_wait(wpa_p2p_argv, 5000);
+    int drc = ws_run_argv_wait(ctx, wpa_p2p_argv, 5000);
     ws_logf(ctx, "[wifi_shell] dual wpa_supplicant rc=%d", drc);
 
     for (int t = 0; t < 30 && !__atomic_load_n(&ctx->stop_req, __ATOMIC_ACQUIRE); ++t) {
@@ -1050,7 +1251,7 @@ static int ws_wifi_bringup(zvp_wifi_shell_ctx_t *ctx)
     char *ifc_argv[] = {
         "/sbin/ifconfig", ap_if, ZVP_WIFI_SHELL_AP_IP, "netmask", "255.255.255.0", "up", NULL
     };
-    int irc = ws_run_argv_wait(ifc_argv, 3000);
+    int irc = ws_run_argv_wait(ctx, ifc_argv, 3000);
     ws_logf(ctx, "[wifi_shell] ifconfig %s %s rc=%d", ap_if, ZVP_WIFI_SHELL_AP_IP, irc);
 
     static const char k_dhcpd_cfg[] =
@@ -1071,7 +1272,7 @@ static int ws_wifi_bringup(zvp_wifi_shell_ctx_t *ctx)
         ap_if,
         NULL
     };
-    int dhrc = ws_run_argv_wait(dhcpd_argv, 3000);
+    int dhrc = ws_run_argv_wait(ctx, dhcpd_argv, 3000);
     pid_t dhpid = ws_read_pid_file("/tmp_network/run/zvp_dhcpd.pid");
     ws_logf(ctx, "[wifi_shell] dhcpd(%s) rc=%d pid=%d", ap_if, dhrc, (int)dhpid);
 
@@ -2227,16 +2428,28 @@ static void ws_serve_client(zvp_wifi_shell_ctx_t *ctx, int cfd)
 static void *ws_server_thread_fn(void *arg)
 {
     zvp_wifi_shell_ctx_t *ctx = (zvp_wifi_shell_ctx_t *)arg;
+#if defined(SYS_gettid)
+    __atomic_store_n(&s_ws_server_os_tid, (long)syscall(SYS_gettid), __ATOMIC_RELEASE);
+#endif
     ctx->state = ZVP_WS_STATE_STARTING;
 
     int werr = ws_wifi_bringup(ctx);
     ctx->wifi_err = werr;
+
+    if (__atomic_load_n(&ctx->stop_req, __ATOMIC_ACQUIRE)) {
+        ws_wifi_power_down(ctx);
+        ctx->state = ZVP_WS_STATE_OFF;
+        __atomic_store_n(&s_ws_server_os_tid, 0, __ATOMIC_RELEASE);
+        return NULL;
+    }
 
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sfd < 0) {
         ctx->last_err = errno;
         ctx->state = ZVP_WS_STATE_ERROR;
         ws_logf(ctx, "[wifi_shell] socket failed errno=%d", ctx->last_err);
+        ws_wifi_power_down(ctx);
+        __atomic_store_n(&s_ws_server_os_tid, 0, __ATOMIC_RELEASE);
         return NULL;
     }
     ws_set_cloexec(sfd);
@@ -2256,6 +2469,8 @@ static void *ws_server_thread_fn(void *arg)
         ws_logf(ctx, "[wifi_shell] bind/listen port=%u failed errno=%d",
                 (unsigned)ctx->port, ctx->last_err);
         close(sfd);
+        ws_wifi_power_down(ctx);
+        __atomic_store_n(&s_ws_server_os_tid, 0, __ATOMIC_RELEASE);
         return NULL;
     }
 
@@ -2269,14 +2484,14 @@ static void *ws_server_thread_fn(void *arg)
     uint32_t idle_ticks = 0u;
     while (!__atomic_load_n(&ctx->stop_req, __ATOMIC_ACQUIRE)) {
         struct pollfd pfd = { .fd = sfd, .events = POLLIN, .revents = 0 };
-        int pr = poll(&pfd, 1, 300);
+        int pr = poll(&pfd, 1, 150);
         if (pr < 0) {
             if (errno == EINTR) continue;
             break;
         }
         if (pr == 0) {
             idle_ticks++;
-            if ((idle_ticks % 10u) == 0u &&
+            if ((idle_ticks % 20u) == 0u &&
                 (!ctx->local_ip[0] || strcmp(ctx->local_ip, "0.0.0.0") == 0)) {
                 (void)ws_detect_local_ipv4(ctx->local_ip, sizeof(ctx->local_ip),
                                            ctx->local_if, sizeof(ctx->local_if));
@@ -2297,20 +2512,11 @@ static void *ws_server_thread_fn(void *arg)
     close(sfd);
     ctx->listen_fd = -1;
 
-    if (ctx->wlan_started_by_us) {
-        ws_kill_pid_safe("/tmp_network/run/zvp_dhcpd.pid");
-        ws_kill_pid_safe("/tmp_network/run/zvp_wpa.pid");
-        void *h = ws_open_wlan_resource();
-        fn_wlan_stop_t fn_stop = h ? (fn_wlan_stop_t)dlsym(h, "_Z8stopWlanb") : NULL;
-        fn_wlan_fini_t fn_fini = h ? (fn_wlan_fini_t)dlsym(h, "_Z12finalizeWlanv") : NULL;
-        int src = fn_stop ? fn_stop(false) : -1;
-        int frc = fn_fini ? fn_fini() : -1;
-        ws_logf(ctx, "[wifi_shell] WlanResource stop=%d fini=%d", src, frc);
-        ctx->wlan_started_by_us = false;
-    }
+    ws_wifi_power_down(ctx);
 
     ctx->state = ZVP_WS_STATE_OFF;
     ws_logf(ctx, "[wifi_shell] server stopped");
+    __atomic_store_n(&s_ws_server_os_tid, 0, __ATOMIC_RELEASE);
     return NULL;
 }
 
@@ -2348,10 +2554,50 @@ void zvp_wifi_shell_set_sd_reader(zvp_wifi_shell_ctx_t *ctx, zvp_ws_sd_reader_fn
     ctx->sd_reader = reader;
 }
 
+static void ws_stop_locked(zvp_wifi_shell_ctx_t *ctx)
+{
+    __atomic_store_n(&ctx->stop_req, true, __ATOMIC_RELEASE);
+    ctx->enabled = false;
+#if !defined(ZVP_HOST_TEST)
+    if (ctx->thread_running) {
+        long cur_tid = 0;
+#if defined(SYS_gettid)
+        cur_tid = (long)syscall(SYS_gettid);
+#endif
+        long srv_tid = __atomic_load_n(&s_ws_server_os_tid, __ATOMIC_ACQUIRE);
+        if (srv_tid == 0 || srv_tid != cur_tid) {
+            ws_fn_pthread_join_t fn_join =
+                (ws_fn_pthread_join_t)ws_resolve_pthread_sym("pthread_join");
+            pthread_t tid = (pthread_t)(uintptr_t)ctx->thread_tid;
+            if (fn_join) {
+                (void)fn_join(tid, NULL);
+            }
+            ctx->thread_running = false;
+            ctx->thread_tid = 0u;
+        }
+    }
+    if (ctx->wlan_started_by_us) {
+        ws_wifi_power_down(ctx);
+    }
+#endif
+    ctx->state = ZVP_WS_STATE_OFF;
+    ctx->net_mode = ZVP_WS_NET_NONE;
+}
+
 int zvp_wifi_shell_set_enabled(zvp_wifi_shell_ctx_t *ctx, bool enable)
 {
     if (!ctx || !ctx->initialized) return -EINVAL;
-    if (enable == ctx->enabled) return 0;
+#if !defined(ZVP_HOST_TEST)
+    pthread_mutex_lock(&s_ws_ctl_lock);
+#endif
+    __atomic_store_n(&ctx->quiesced_for_sleep, false, __ATOMIC_RELEASE);
+    ctx->resume_after_ms = 0u;
+    if (enable == ctx->enabled) {
+#if !defined(ZVP_HOST_TEST)
+        pthread_mutex_unlock(&s_ws_ctl_lock);
+#endif
+        return 0;
+    }
 
     if (enable) {
         __atomic_store_n(&ctx->stop_req, false, __ATOMIC_RELEASE);
@@ -2371,6 +2617,7 @@ int zvp_wifi_shell_set_enabled(zvp_wifi_shell_ctx_t *ctx, bool enable)
             ctx->enabled = false;
             ctx->state = ZVP_WS_STATE_ERROR;
             ctx->last_err = ENOSYS;
+            pthread_mutex_unlock(&s_ws_ctl_lock);
             return -ENOSYS;
         }
         pthread_t tid;
@@ -2379,10 +2626,12 @@ int zvp_wifi_shell_set_enabled(zvp_wifi_shell_ctx_t *ctx, bool enable)
             ctx->enabled = false;
             ctx->state = ZVP_WS_STATE_ERROR;
             ctx->last_err = rc;
+            pthread_mutex_unlock(&s_ws_ctl_lock);
             return -rc;
         }
         ctx->thread_tid = (uint64_t)(uintptr_t)tid;
         ctx->thread_running = true;
+        pthread_mutex_unlock(&s_ws_ctl_lock);
 #else
         ctx->state = ZVP_WS_STATE_LISTENING;
         ws_copy_safe_trunc(ctx->local_ip, sizeof(ctx->local_ip), ZVP_WIFI_SHELL_AP_IP);
@@ -2394,23 +2643,36 @@ int zvp_wifi_shell_set_enabled(zvp_wifi_shell_ctx_t *ctx, bool enable)
         return 0;
     }
 
-    __atomic_store_n(&ctx->stop_req, true, __ATOMIC_RELEASE);
-    ctx->enabled = false;
+    ws_stop_locked(ctx);
 #if !defined(ZVP_HOST_TEST)
-    if (ctx->thread_running) {
-        ws_fn_pthread_join_t fn_join =
-            (ws_fn_pthread_join_t)ws_resolve_pthread_sym("pthread_join");
-        pthread_t tid = (pthread_t)(uintptr_t)ctx->thread_tid;
-        if (fn_join) {
-            (void)fn_join(tid, NULL);
-        }
-        ctx->thread_running = false;
-        ctx->thread_tid = 0u;
-    }
+    pthread_mutex_unlock(&s_ws_ctl_lock);
 #endif
-    ctx->state = ZVP_WS_STATE_OFF;
-    ctx->net_mode = ZVP_WS_NET_NONE;
     return 0;
+}
+
+bool zvp_wifi_shell_is_wifi_active(const zvp_wifi_shell_ctx_t *ctx)
+{
+    if (!ctx || !ctx->initialized) return false;
+    return ctx->enabled || ctx->thread_running || ctx->wlan_started_by_us;
+}
+
+void zvp_wifi_shell_quiesce(zvp_wifi_shell_ctx_t *ctx)
+{
+    if (!ctx || !ctx->initialized) return;
+#if !defined(ZVP_HOST_TEST)
+    pthread_mutex_lock(&s_ws_ctl_lock);
+#endif
+    bool was_active = ctx->enabled || ctx->thread_running || ctx->wlan_started_by_us;
+    if (was_active) {
+        if (ctx->enabled || ctx->thread_running) {
+            __atomic_store_n(&ctx->quiesced_for_sleep, true, __ATOMIC_RELEASE);
+        }
+        ctx->resume_after_ms = 0u;
+        ws_stop_locked(ctx);
+    }
+#if !defined(ZVP_HOST_TEST)
+    pthread_mutex_unlock(&s_ws_ctl_lock);
+#endif
 }
 
 void zvp_wifi_shell_poll(zvp_wifi_shell_ctx_t *ctx, uint64_t now_ms)

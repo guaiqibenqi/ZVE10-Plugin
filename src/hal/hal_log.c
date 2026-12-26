@@ -108,6 +108,10 @@ void zvp_logf(const char *fmt, ...)
                    strstr(buf, "[wifi_shell]") != NULL || strstr(buf, "ui craw") != NULL ||
                    strstr(buf, "[w0_") != NULL || strstr(buf, "[fb]") != NULL ||
                    strstr(buf, "[wake]") != NULL ||
+                   strstr(buf, "sound 唤醒热重构") != NULL ||
+                   strstr(buf, "osal_snd 主动卸载") != NULL ||
+                   strstr(buf, "preview get_stock failed") != NULL ||
+                   strstr(buf, "[cal] 休眠") != NULL ||
                    strstr(buf, "看门狗") != NULL || strstr(buf, "zve10plugin") != NULL);
     pthread_mutex_lock(&s_log_lock);
     append_and_fsync_log(ZVP_LOG_PATH, ZVP_LOG_MAX_BYTES, buf, total, is_crit);

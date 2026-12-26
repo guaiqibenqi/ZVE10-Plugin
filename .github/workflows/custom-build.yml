@@ -90,7 +90,7 @@ on:
         type: boolean
         default: false
       feat_file_share:
-        description: "[系统] 无线文件共享 (HTTP 扫码相册 / LocalSend UDP 53317 / FTP 推图)"
+        description: "[系统] 无线文件共享 (HTTP 扫码相册 / FTP 推图)"
         type: boolean
         default: false
       feat_video_meta:
@@ -106,7 +106,7 @@ on:
         type: boolean
         default: false
       feat_craw:
-        description: "[影像/实验] HD 30P 硬件 cRAW USB 外录 (仅限 USB 电脑遥控，禁用 SD 卡)"
+        description: "[影像] HD / 3:2 OpenGate 硬件 cRAW 与无压 12-bit RAW USB 外录 (仅限 USB 电脑遥控，禁用 SD 卡)"
         type: boolean
         default: false
 
@@ -223,14 +223,20 @@ jobs:
 
       - name: Cross-compile ARM soft-float libzve10plugin.so
         run: |
+          rc=0
           cmake -G Ninja -B build-arm \
             -DCMAKE_TOOLCHAIN_FILE=cmake/zve10_arm_soft.cmake \
-            ${{ steps.flags.outputs.arm_args }} | tee cmake-arm-config.log
+            ${{ steps.flags.outputs.arm_args }} > cmake-arm-config.log 2>&1 || rc=$?
+          cat cmake-arm-config.log
+          [ "$rc" -eq 0 ] || exit "$rc"
           cmake --build build-arm --target zve10plugin -j"$(nproc)"
 
       - name: Verify ELF / ARMv7 soft-float / GLIBC <= 2.11.2 ABI
         run: |
-          python3 tools/verify_elf_abi.py build-arm/libzve10plugin.so | tee abi-verify.log
+          rc=0
+          python3 tools/verify_elf_abi.py build-arm/libzve10plugin.so > abi-verify.log 2>&1 || rc=$?
+          cat abi-verify.log
+          [ "$rc" -eq 0 ] || exit "$rc"
 
       - name: Package artifact & manifest
         env:

@@ -12,6 +12,7 @@ if str(TOOLS_DIR) not in sys.path:
 import export_zcr1_media as exp
 import decode_zcr1_raw as dec
 import usb_rec_capture as cap
+import zvp_usb_rec_app as app
 
 
 def _build_zvuf(
@@ -218,3 +219,53 @@ def test_craw_arw2_zcr1_dng_export_and_progress(tmp_path: Path) -> None:
     assert black_val == 512 and white_val == 16383
     assert strip_off is not None and strip_len == w * h * 2
     assert len(dng0) == strip_off + w * h * 2
+
+
+def test_bayer16_uncomp_default_dng_levels_and_preview(tmp_path: Path) -> None:
+    w, h = 64, 4
+    # 1) 无压真 12-bit << 2 (enc=1): 校验默认黑/白电平 512/16383 与首帧预览
+    vals16 = [((512 + (i * 47) % 15000) & ~3) for i in range(w * h)]
+    pix16 = struct.pack(f"<{w * h}H", *vals16)
+    raw16 = tmp_path / "ZVP_USB_UNCOMP12.RAW"
+    raw16.write_bytes(cap.build_zcr1_header(w, h, exp.ZCR1_ENC_BAYER16, len(pix16), 1, 0) + pix16)
+
+    hdr16 = exp.parse_zcr1_header_bytes(raw16.read_bytes()[: exp.ZCR1_HDR_BYTES])
+    seq_dir, cnt = exp.export_cinemadng_sequence(raw16, hdr16, tmp_path / "out_uncomp_dng")
+    assert cnt == 1
+    dng0 = (seq_dir / "ZVP_USB_UNCOMP12_000000.dng").read_bytes()
+    ifd_off = struct.unpack_from("<I", dng0, 4)[0]
+    num_entries = struct.unpack_from("<H", dng0, ifd_off)[0]
+    black_val = white_val = None
+    for idx in range(num_entries):
+        tag, _, _, val_raw = struct.unpack_from("<HHI4s", dng0, ifd_off + 2 + idx * 12)
+        if tag == 50714:
+            black_val = struct.unpack("<I", val_raw)[0]
+        elif tag == 50717:
+            white_val = struct.unpack("<I", val_raw)[0]
+    assert black_val == 512 and white_val == 16383
+
+    img16 = app.decode_craw_preview(raw16, lang="zh")
+    assert img16.mode == "RGB" and img16.size == (w // 2, h // 2)
+
+    # 2) 硬件 cRAW (enc=2) 首帧预览
+    craw_buf = bytes((i & 0xFF) for i in range(w * h))
+    raw_craw = tmp_path / "ZVP_USB_CRAW_PREV.RAW"
+    raw_craw.write_bytes(cap.build_zcr1_header(w, h, exp.ZCR1_ENC_CRAW, len(craw_buf), 1, 0) + craw_buf)
+    img_craw = app.decode_craw_preview(raw_craw, lang="en")
+    assert img_craw.mode == "RGB" and img_craw.size == (w // 2, h // 2)
+
+    # 3) 紧凑打包 12-bit (enc=12) 首帧预览
+    p12 = _pack_12bit_ref([((128 + i * 11) & 0xFFF) for i in range(w * h)])
+    raw12 = tmp_path / "ZVP_USB_PACK12_PREV.RAW"
+    raw12.write_bytes(cap.build_zcr1_header(w, h, exp.ZCR1_ENC_BAYER12_PACKED, len(p12), 1, 0) + p12)
+    img12 = app.decode_craw_preview(raw12, lang="zh")
+    assert img12.mode == "RGB" and img12.size == (w // 2, h // 2)
+
+
+def test_parse_info_mode_flags() -> None:
+    # 未设置 MODE_VALID 时默认兼容旧固件视为视频档
+    assert app.parse_info_mode_flags(0x00) == (False, True)
+    # MODE_VALID=1 且 MOVIE_HD30P=0 -> 明确非视频档
+    assert app.parse_info_mode_flags(app.INFO_FLAG_MODE_VALID) == (True, False)
+    # MODE_VALID=1 且 MOVIE_HD30P=1 -> 处于 HD 30P 视频档
+    assert app.parse_info_mode_flags(app.INFO_FLAG_MODE_VALID | app.INFO_FLAG_MOVIE_HD30P) == (True, True)

@@ -14,9 +14,6 @@ extern "C" {
 #define ZVP_SHARE_MAX_MEDIA         16384u
 #define ZVP_SHARE_STATUS_LEN        96u
 #define ZVP_SHARE_CHANNEL_COUNT     12u
-#define ZVP_SHARE_LS_MCAST_ADDR     "224.0.0.167"
-#define ZVP_SHARE_LS_PORT           53317u
-#define ZVP_SHARE_LS_MAX_PEERS      8u
 #define ZVP_SHARE_MAX_SCAN_APS      16u
 
 typedef enum {
@@ -42,8 +39,6 @@ typedef enum {
 typedef struct zvp_share_config {
     uint8_t  wifi_mode;       /* zvp_share_wifi_mode_t: AP / STA */
     uint8_t  ap_channel;      /* 默认 36 (5180 MHz) */
-    uint8_t  localsend_enabled;
-    uint8_t  localsend_https;
     uint8_t  ftp_enabled;
     uint8_t  ftp_auto_push;
     uint8_t  ftp_include_raw;
@@ -53,7 +48,6 @@ typedef struct zvp_share_config {
     char     ap_pass[65];
     char     sta_ssid[33];
     char     sta_pass[65];
-    char     localsend_alias[33];
     char     ftp_url[128];
     char     ftp_user[48];
     char     ftp_pass[48];
@@ -81,16 +75,6 @@ typedef struct zvp_share_ap_item {
     uint8_t  secured;
     uint8_t  pad;
 } zvp_share_ap_item_t;
-
-typedef struct zvp_share_ls_peer {
-    char     alias[36];
-    char     fingerprint[64];
-    char     ip[32];
-    uint16_t port;
-    uint8_t  https;
-    uint8_t  valid;
-    uint64_t last_seen_ms;
-} zvp_share_ls_peer_t;
 
 typedef struct zvp_share_ctx zvp_share_ctx_t;
 
@@ -123,9 +107,6 @@ typedef struct zvp_share_platform_ops {
     /* HTTP 网页相册与配置服务启停 */
     int (*http_start)(zvp_share_ctx_t *ctx, uint16_t port);
     void (*http_stop)(void);
-    /* LocalSend v2 UDP 224.0.0.167:53317 组播发现服务启停 */
-    int (*ls_start)(zvp_share_ctx_t *ctx);
-    void (*ls_stop)(void);
     /* Phase 4: FTP 主动边拍边推队列与后台线程启停 */
     int (*ftp_start)(zvp_share_ctx_t *ctx);
     void (*ftp_stop)(void);
@@ -177,13 +158,6 @@ struct zvp_share_ctx {
     volatile uint32_t http_last_kbps;
     volatile uint32_t http_active_reqs;
     volatile uint64_t http_bytes_sent;
-
-    /* LocalSend v2 UDP 53317 组播发现状态 */
-    volatile bool     ls_running;
-    volatile uint32_t ls_tx_count;
-    volatile uint32_t ls_rx_count;
-    uint32_t          ls_peer_count;
-    zvp_share_ls_peer_t ls_peers[ZVP_SHARE_LS_MAX_PEERS];
 
     /* 周围 Wi-Fi 扫描结果（供插件内选路由器） */
     bool                wifi_reused;
@@ -262,18 +236,9 @@ size_t zvp_share_build_ftp_status_json(const zvp_share_ctx_t *ctx, char *out_buf
 int    zvp_share_toggle_ftp_auto(zvp_share_ctx_t *ctx);
 int    zvp_share_trigger_ftp_push(zvp_share_ctx_t *ctx);
 
-/* 传输优化辅助：ETag 指纹、综合状态 JSON 与 LocalSend v2 协议辅助 */
+/* 传输优化辅助：ETag 指纹与综合状态 JSON */
 size_t zvp_share_build_etag(const char *path, uint64_t size_bytes, char *out_buf, size_t cap);
 size_t zvp_share_build_status_json(const zvp_share_ctx_t *ctx, char *out_buf, size_t cap);
-size_t zvp_share_build_localsend_info_json(const zvp_share_ctx_t *ctx, char *out_buf, size_t cap);
-size_t zvp_share_build_localsend_announce_json(const zvp_share_ctx_t *ctx, bool is_announce,
-                                               char *out_buf, size_t cap);
-void   zvp_share_localsend_fingerprint(const zvp_share_ctx_t *ctx, char *out_buf, size_t cap);
-bool   zvp_share_parse_localsend_peer(const char *json, size_t len, const char *src_ip,
-                                      uint64_t now_ms, zvp_share_ls_peer_t *out_peer,
-                                      bool *out_is_announce);
-void   zvp_share_upsert_localsend_peer(zvp_share_ctx_t *ctx, const zvp_share_ls_peer_t *peer);
-int    zvp_share_toggle_localsend(zvp_share_ctx_t *ctx);
 
 /* 插件内选路由器 Wi-Fi：scan_results 解析、SD zvp_wifi.conf 导入与 STA 凭据保存 */
 uint32_t zvp_share_parse_scan_results(const char *text, zvp_share_ap_item_t *out_items,
@@ -289,8 +254,6 @@ int    zvp_share_set_sta_credentials(zvp_share_ctx_t *ctx, const char *ssid, con
 #if !defined(ZVP_HOST_TEST)
 int  zvp_share_http_start(zvp_share_ctx_t *ctx, uint16_t port);
 void zvp_share_http_stop(void);
-int  zvp_share_localsend_start(zvp_share_ctx_t *ctx);
-void zvp_share_localsend_stop(void);
 int  zvp_share_ftp_start(zvp_share_ctx_t *ctx);
 void zvp_share_ftp_stop(void);
 int  zvp_share_ftp_enqueue(const zvp_share_media_item_t *item);

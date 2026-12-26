@@ -606,6 +606,9 @@ bool zvp_input_is_sensor_noise_keycode(uint32_t keycode);
 bool zvp_input_step_power_state(volatile bool *io_power_off_seen,
                                 uint32_t keycode,
                                 uint32_t w2);
+bool zvp_input_clear_suspend_on_input(volatile bool *io_suspend_active,
+                                      uint32_t keycode,
+                                      uint32_t w2);
 uint32_t zvp_input_process_key(zvp_input_state_t *st,
                                uint32_t keycode,
                                bool is_press,

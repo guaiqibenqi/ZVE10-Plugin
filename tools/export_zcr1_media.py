@@ -416,13 +416,14 @@ def export_cinemadng_sequence(
 
     is_pack12 = hdr.enc_type == ZCR1_ENC_BAYER12_PACKED
     is_craw = hdr.enc_type == ZCR1_ENC_CRAW
+    is_bayer16 = hdr.enc_type == ZCR1_ENC_BAYER16
     if black_level is None:
-        eff_black = 512 if is_craw else 0
+        eff_black = 512 if (is_craw or is_bayer16) else 0
     else:
         eff_black = int(black_level)
     if white_level is not None:
         eff_white = int(white_level)
-    elif is_craw:
+    elif is_craw or is_bayer16:
         eff_white = 16383
     elif is_pack12:
         eff_white = 4095

@@ -116,6 +116,15 @@ static const ext_hook_slot_desc_t k_ext_hook_slots[ZVP_LIRO_EXT_COUNT] = {
     { ZVP_AVCAM_EXT_SPL_CAP_S23,ZVP_AVCAM_EXT_ORIG_SPL_CAP_S23,ZVP_LIRO_EXT_SPL_CAP_S23 },
 };
 
+#if defined(ZVP_CRAW_ENABLE_H478_PROBE) && ZVP_CRAW_ENABLE_H478_PROBE
+static const ext_hook_slot_desc_t k_h478_hook_slots[ZVP_LIRO_H478_COUNT] = {
+    { ZVP_AVCAM_H478_EE_S20,     ZVP_AVCAM_ORIG_H478_EE_S20,     ZVP_LIRO_H478_EE_S20 },
+    { ZVP_AVCAM_H478_SPL_EE_S20, ZVP_AVCAM_ORIG_H478_SPL_EE_S20, ZVP_LIRO_H478_SPL_EE_S20 },
+    { ZVP_AVCAM_H478_DEV_S20,    ZVP_AVCAM_ORIG_H478_DEV_S20,    ZVP_LIRO_H478_DEV_S20 },
+    { ZVP_AVCAM_H478_NR_S20,     ZVP_AVCAM_ORIG_H478_NR_S20,     ZVP_LIRO_H478_NR_S20 },
+};
+#endif
+
 static void craw_log_v18_summary(zvp_craw_ctx_t *ctx, const char *tag);
 
 static void put_le16(uint8_t *p, uint16_t v) {
@@ -258,29 +267,33 @@ int zvp_craw_alloc_pool(zvp_craw_ctx_t *ctx) {
         return -2;
     }
 
-    /* 阶段 2：非阻塞探测次级 :uc 扩展池（如某块繁忙则跳过继续，不卡死） */
-    for (size_t i = 0; i < sizeof(k_dmm_secondary_uts) / sizeof(k_dmm_secondary_uts[0]); ++i) {
-        if (cnt >= ZVP_CRAW_MAX_DMM_BLOCKS) break;
-        uint16_t uh = 0;
-        uint32_t pa = 0;
-        uint32_t sz = 0;
-        uint32_t ut = k_dmm_secondary_uts[i];
-        int rc = ctx->ops.dmm_alloc(ut, &uh, &pa, &sz);
-        craw_logf(ctx, "[craw] dmm_alloc sec ut=0x%x rc=%d uh=0x%x pa=0x%08x sz=0x%x",
-                  (unsigned)ut, rc, (unsigned)uh, (unsigned)pa, (unsigned)sz);
-        if (rc != 0 || sz == 0u || pa == 0u) {
-            if (rc == 0 && uh != 0u) {
-                (void)ctx->ops.dmm_free(uh);
+    /* 阶段 2：非阻塞探测次级 :uc 扩展池（RAW_W0 仅使用主池 blocks[0]，跳过以免占死原厂 USB/取景/镜头稀缺 :uc DMA 池） */
+    if (ctx->mode != ZVP_CRAW_LIRO_RAW_W0) {
+        for (size_t i = 0; i < sizeof(k_dmm_secondary_uts) / sizeof(k_dmm_secondary_uts[0]); ++i) {
+            if (cnt >= ZVP_CRAW_MAX_DMM_BLOCKS) break;
+            uint16_t uh = 0;
+            uint32_t pa = 0;
+            uint32_t sz = 0;
+            uint32_t ut = k_dmm_secondary_uts[i];
+            int rc = ctx->ops.dmm_alloc(ut, &uh, &pa, &sz);
+            craw_logf(ctx, "[craw] dmm_alloc sec ut=0x%x rc=%d uh=0x%x pa=0x%08x sz=0x%x",
+                      (unsigned)ut, rc, (unsigned)uh, (unsigned)pa, (unsigned)sz);
+            if (rc != 0 || sz == 0u || pa == 0u) {
+                if (rc == 0 && uh != 0u) {
+                    (void)ctx->ops.dmm_free(uh);
+                }
+                continue;
             }
-            continue;
+            ctx->blocks[cnt].unit_type = ut;
+            ctx->blocks[cnt].unit_handle = uh;
+            ctx->blocks[cnt].paddr = pa;
+            ctx->blocks[cnt].size = sz;
+            ctx->blocks[cnt].held = true;
+            sum += sz;
+            cnt++;
         }
-        ctx->blocks[cnt].unit_type = ut;
-        ctx->blocks[cnt].unit_handle = uh;
-        ctx->blocks[cnt].paddr = pa;
-        ctx->blocks[cnt].size = sz;
-        ctx->blocks[cnt].held = true;
-        sum += sz;
-        cnt++;
+    } else {
+        craw_logf(ctx, "[craw] dmm_alloc sec skipped for RAW_W0 (preserve native :uc pool)");
     }
 
     ctx->block_count = cnt;
@@ -307,11 +320,18 @@ int zvp_craw_alloc_pool(zvp_craw_ctx_t *ctx) {
 
 void zvp_craw_free_pool(zvp_craw_ctx_t *ctx) {
     if (!ctx || !ctx->ops.dmm_free) return;
+    uint32_t freed_cnt = 0u;
+    uint32_t freed_bytes = 0u;
     for (uint32_t i = 0; i < ctx->block_count; ++i) {
         if (ctx->blocks[i].held) {
             ctx->ops.dmm_free(ctx->blocks[i].unit_handle);
             ctx->blocks[i].held = false;
+            freed_cnt++;
+            freed_bytes += ctx->blocks[i].size;
         }
+    }
+    if (freed_cnt > 0u || ctx->pool_allocated) {
+        craw_logf(ctx, "[craw] free_pool cnt=%u bytes=0x%x", (unsigned)freed_cnt, (unsigned)freed_bytes);
     }
     ctx->block_count = 0u;
     ctx->pool_total_bytes = 0u;
@@ -489,15 +509,43 @@ int zvp_craw_install_liro(zvp_craw_ctx_t *ctx) {
     }
     (void)ctx->ops.phys_write(ZVP_CRAW_DBG_PA + offsetof(zvp_craw_dbg_t, v18_ext_orig),
                               ext_orig, sizeof(ext_orig));
-    for (size_t i = 0; i < ZVP_LIRO_EXT_COUNT; ++i) {
-        uint32_t pa = ZVP_AVCAM_VMA_TO_PA(k_ext_hook_slots[i].slot_vma);
-        uint32_t target = hdr.ext_entries[k_ext_hook_slots[i].ext_index];
-        if (ctx->ops.phys_write(pa, &target, sizeof(target)) == 0) {
-            ext_mask |= (1u << i);
+    /* RAW_W0 不需要 8 路 v18 扩展只读探针，跳过挂载以减少对原厂 RdcW1/EE 管线的干扰 */
+    if (ctx->mode != ZVP_CRAW_LIRO_RAW_W0) {
+        for (size_t i = 0; i < ZVP_LIRO_EXT_COUNT; ++i) {
+            uint32_t pa = ZVP_AVCAM_VMA_TO_PA(k_ext_hook_slots[i].slot_vma);
+            uint32_t target = hdr.ext_entries[k_ext_hook_slots[i].ext_index];
+            if (ctx->ops.phys_write(pa, &target, sizeof(target)) == 0) {
+                ext_mask |= (1u << i);
+            }
+        }
+    } else {
+        craw_logf(ctx, "[craw] install_liro: ext v18 hooks skipped for RAW_W0");
+        /* 安装 CamHead::slot[4] 同步帧启动前置钩子，用于零竞态同步 0xF3000478 bit0 */
+        uint32_t pa = ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SYNC_HEAD_S4);
+        uint32_t cur = 0u;
+        uint32_t target = hdr.sync_head_s4_entry;
+        if (target != 0u &&
+            ctx->ops.phys_read(pa, &cur, sizeof(cur)) == 0 &&
+            (cur == ZVP_AVCAM_ORIG_SYNC_HEAD_S4 || is_our_tail_ptr(cur))) {
+            (void)ctx->ops.phys_write(pa, &target, sizeof(target));
         }
     }
     (void)ctx->ops.phys_write(ZVP_CRAW_DBG_PA + offsetof(zvp_craw_dbg_t, v18_ext_installed_mask),
                               &ext_mask, sizeof(ext_mask));
+
+    /* 安装 HEAD0 (0xF3000478) 清零链 post-hook (默认关闭避免干扰切模式/关机收回镜头，按需编译开启) */
+#if defined(ZVP_CRAW_ENABLE_H478_PROBE) && ZVP_CRAW_ENABLE_H478_PROBE
+    for (size_t i = 0; i < ZVP_LIRO_H478_COUNT; ++i) {
+        uint32_t pa = ZVP_AVCAM_VMA_TO_PA(k_h478_hook_slots[i].slot_vma);
+        uint32_t cur = 0u;
+        uint32_t target = hdr.h478_entries[k_h478_hook_slots[i].ext_index];
+        if (target != 0u &&
+            ctx->ops.phys_read(pa, &cur, sizeof(cur)) == 0 &&
+            (cur == k_h478_hook_slots[i].expected_orig || is_our_tail_ptr(cur))) {
+            (void)ctx->ops.phys_write(pa, &target, sizeof(target));
+        }
+    }
+#endif
 
     ctx->shm_snap = shm;
     ctx->liro_installed = (mask != 0u);
@@ -542,6 +590,20 @@ int zvp_craw_uninstall_liro(zvp_craw_ctx_t *ctx) {
         uint32_t pa = ZVP_AVCAM_VMA_TO_PA(k_ext_hook_slots[i].slot_vma);
         (void)ctx->ops.phys_write(pa, &orig, sizeof(orig));
     }
+    /* 始终还原 CamHead::slot[4] 与 Iif::slot[4] 同步前置钩子 */
+    {
+        uint32_t orig_head = ZVP_AVCAM_ORIG_SYNC_HEAD_S4;
+        uint32_t orig_iif  = ZVP_AVCAM_ORIG_SYNC_IIF_S4;
+        (void)ctx->ops.phys_write(ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SYNC_HEAD_S4), &orig_head, sizeof(orig_head));
+        (void)ctx->ops.phys_write(ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SYNC_IIF_S4),  &orig_iif,  sizeof(orig_iif));
+    }
+#if defined(ZVP_CRAW_ENABLE_H478_PROBE) && ZVP_CRAW_ENABLE_H478_PROBE
+    for (size_t i = 0; i < ZVP_LIRO_H478_COUNT; ++i) {
+        uint32_t orig = k_h478_hook_slots[i].expected_orig;
+        uint32_t pa = ZVP_AVCAM_VMA_TO_PA(k_h478_hook_slots[i].slot_vma);
+        (void)ctx->ops.phys_write(pa, &orig, sizeof(orig));
+    }
+#endif
     uint32_t ext_zero = 0u;
     (void)ctx->ops.phys_write(ZVP_CRAW_DBG_PA + offsetof(zvp_craw_dbg_t, v18_ext_installed_mask),
                               &ext_zero, sizeof(ext_zero));
@@ -562,8 +624,19 @@ int zvp_craw_set_mode(zvp_craw_ctx_t *ctx, zvp_craw_liro_mode_t mode) {
         stop_drainer_thread(ctx);
         ctx->mode = ZVP_CRAW_LIRO_BYPASS;
         if (ctx->liro_installed && ctx->ops.phys_write) {
+            uint32_t zero_rec = 0u;
             uint32_t m = (uint32_t)ZVP_CRAW_LIRO_BYPASS;
+            ctx->ops.phys_write(ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, rec_state), &zero_rec, sizeof(zero_rec));
             ctx->ops.phys_write(ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, mode), &m, sizeof(m));
+        }
+        /* 切回旁路时立即卸载 LIRO 并释放 DMM 池，避免 100MiB 根分区与 :uc 池常驻导致关机/黑屏/USB 异常 */
+        if (!ctx->rec_clip_open && !ctx->usb_stream_active) {
+            if (ctx->liro_installed) {
+                (void)zvp_craw_uninstall_liro(ctx);
+            }
+            if (ctx->pool_allocated) {
+                zvp_craw_free_pool(ctx);
+            }
         }
         set_status(ctx, 0, ZVP_TR("安全旁路 (Hooks 静默)", "Safe Bypass (Hooks idle)", "Chế độ an toàn (hook nghỉ)", "Safe Bypass (Hooks idle)", "Safe Bypass (Hooks idle)", "Safe Bypass (Hooks idle)", "安全旁路 (Hooks 靜默)"));
         return 0;
@@ -577,7 +650,9 @@ int zvp_craw_set_mode(zvp_craw_ctx_t *ctx, zvp_craw_liro_mode_t mode) {
         uint32_t def_stride = zvp_craw_calc_frame_bytes(ctx->width, ctx->height, ctx->enc_type);
         uint32_t want_stride = ctx->frame_bytes;
         if (mode == ZVP_CRAW_LIRO_RAW_W0 && ctx->frame_bytes == def_stride) {
-            want_stride = 0x0022F000u; /* 2,289,664 B: 容纳 2016x1134 硬件 cRAW (1 B/px, 2,286,144 B) 且 100MiB 池 >=45 槽 */
+            want_stride = (ctx->shm_snap.flags & ZVP_CRAW_FLAG_W0_OPENGATE)
+                              ? ZVP_CRAW_W0_OG_CRAW_STRIDE
+                              : ZVP_CRAW_W0_HD_CRAW_STRIDE;
         } else if (mode == ZVP_CRAW_LIRO_ARM_2K && ctx->mode == ZVP_CRAW_LIRO_RAW_W0) {
             want_stride = def_stride;
         }
@@ -594,19 +669,26 @@ int zvp_craw_set_mode(zvp_craw_ctx_t *ctx, zvp_craw_liro_mode_t mode) {
         }
     }
 
+    zvp_craw_liro_mode_t prev_mode = ctx->mode;
+    ctx->mode = mode;
     if ((mode == ZVP_CRAW_LIRO_ARM_2K || mode == ZVP_CRAW_LIRO_RAW_W0) && !ctx->pool_allocated) {
         craw_logf(ctx, "[craw] set_mode %u: alloc_pool", (unsigned)mode);
         int prc = zvp_craw_alloc_pool(ctx);
         craw_logf(ctx, "[craw] set_mode %u: alloc_pool rc=%d", (unsigned)mode, prc);
-        if (prc != 0) return prc;
+        if (prc != 0) {
+            ctx->mode = prev_mode;
+            return prc;
+        }
     }
 
-    ctx->mode = mode;
     if (!ctx->liro_installed) {
         craw_logf(ctx, "[craw] set_mode: install_liro begin");
         int irc = zvp_craw_install_liro(ctx);
         craw_logf(ctx, "[craw] set_mode: install_liro rc=%d", irc);
-        if (irc != 0) return irc;
+        if (irc != 0) {
+            ctx->mode = prev_mode;
+            return irc;
+        }
     } else if (ctx->ops.phys_write) {
         if (ctx->pool_allocated && ctx->block_count > 0u) {
             ctx->shm_snap.ring_base_pa = ctx->blocks[0].paddr;

@@ -284,19 +284,22 @@ static void usb_rec_fast_copy(void *dst, const void *src, size_t len)
     const uint8_t *s = (const uint8_t *)src;
 #if defined(__arm__)
     if ((((uintptr_t)d & 3u) == 0u) && (((uintptr_t)s & 3u) == 0u) && len >= 64u) {
-        size_t blocks = len / 32u;
+        size_t blocks64 = len / 64u;
         __asm__ __volatile__(
             "1:\n\t"
             "pld [%[s], #256]\n\t"
+            "pld [%[s], #288]\n\t"
+            "ldmia %[s]!, {r2, r3, r4, r5, r6, r8, r10, ip}\n\t"
+            "stmia %[d]!, {r2, r3, r4, r5, r6, r8, r10, ip}\n\t"
             "ldmia %[s]!, {r2, r3, r4, r5, r6, r8, r10, ip}\n\t"
             "stmia %[d]!, {r2, r3, r4, r5, r6, r8, r10, ip}\n\t"
             "subs %[cnt], %[cnt], #1\n\t"
             "bne 1b\n\t"
-            : [d] "+r" (d), [s] "+r" (s), [cnt] "+r" (blocks)
+            : [d] "+r" (d), [s] "+r" (s), [cnt] "+r" (blocks64)
             :
             : "r2", "r3", "r4", "r5", "r6", "r8", "r10", "ip", "cc", "memory"
         );
-        len &= 31u;
+        len &= 63u;
     }
 #endif
     if (len > 0u) {
@@ -308,6 +311,13 @@ typedef int (*zvp_usb_fn_pthread_create_t)(pthread_t *, const pthread_attr_t *,
                                            void *(*)(void *), void *);
 typedef int (*zvp_usb_fn_pthread_join_t)(pthread_t, void **);
 
+struct zvp_usb_rec_sync;
+
+typedef struct zvp_usb_cp_worker_arg {
+    struct zvp_usb_rec_sync *sy;
+    uint32_t                 id;
+} zvp_usb_cp_worker_arg_t;
+
 typedef struct zvp_usb_rec_sync {
     pthread_mutex_t mu;
     pthread_cond_t  job_cv;
@@ -316,11 +326,28 @@ typedef struct zvp_usb_rec_sync {
     uint64_t        poll_now_ms;
     uint64_t        send_deadline_ms;
     bool            send_waiting;
+    bool            session_open;
+    uint32_t        session_gen;
     uint64_t        mode_deadline_ms;
     bool            mode_req_pending;
     bool            mode_req_done;
     uint32_t        mode_req_val;
     int32_t         mode_req_rc;
+
+    /* 3 线程常驻拷贝池 (主工作线程 + 2 辅助线程)，突破单核 DDR 拷贝上限 (~160 -> 213 MB/s) */
+    pthread_mutex_t         cp_mu;
+    pthread_cond_t          cp_go_cv;
+    pthread_cond_t          cp_done_cv;
+    pthread_t               cp_tids[2];
+    zvp_usb_cp_worker_arg_t cp_args[2];
+    uint32_t                cp_started_cnt;
+    bool                    cp_init_tried;
+    bool                    cp_stop;
+    uint32_t                cp_gen;
+    uint32_t                cp_done_cnt;
+    uint8_t                *cp_dst;
+    const uint8_t          *cp_src;
+    size_t                  cp_total;
 
     /* 持久化 /dev/mem 映射：控制页使用 O_SYNC 保证原子实时性，帧数据环使用无 O_SYNC 的 Cached 映射提速 */
     int             mem_fd;
@@ -532,8 +559,18 @@ static int hook_ptpt_get_buffer(zvp_ptpt_getbuf_cb_t cb)
     if (!ctx || !ctx->orig_get_buffer) {
         return -1;
     }
-    ctx->orig_getbuf_cb = cb;
-    return ctx->orig_get_buffer(proxy_getbuf_cb);
+    zvp_fn_ptpt_get_buffer_t orig_fn = ctx->orig_get_buffer;
+    zvp_usb_rec_sync_t *sy = (zvp_usb_rec_sync_t *)ctx->sync_state;
+    if (sy) {
+        pthread_mutex_lock(&sy->mu);
+        ctx->orig_getbuf_cb = cb;
+        ctx->job_pending = false;
+        sy->session_gen++;
+        pthread_mutex_unlock(&sy->mu);
+    } else {
+        ctx->orig_getbuf_cb = cb;
+    }
+    return orig_fn(proxy_getbuf_cb);
 }
 
 static void proxy_send_cb(void *arg, int status)
@@ -553,27 +590,41 @@ static void proxy_recv_cb(void *buf, int len, int status)
 {
     zvp_usb_rec_ctx_t *ctx = g_active_usb_rec;
     if (!ctx) return;
-    const uint8_t *cmd_ptr = (const uint8_t *)(buf ? buf : ctx->rx_buf);
+    zvp_usb_rec_sync_t *sy = (zvp_usb_rec_sync_t *)ctx->sync_state;
+    const void *rx_fallback = NULL;
+    zvp_ptpt_recv_cb_t orig_cb = NULL;
+    if (sy) {
+        pthread_mutex_lock(&sy->mu);
+        rx_fallback = ctx->rx_buf;
+        orig_cb = ctx->orig_recv_cb;
+        pthread_mutex_unlock(&sy->mu);
+    } else {
+        rx_fallback = ctx->rx_buf;
+        orig_cb = ctx->orig_recv_cb;
+    }
+    const uint8_t *cmd_ptr = (const uint8_t *)(buf ? buf : rx_fallback);
     uint16_t opcode = 0u;
     uint32_t tid = 0u, p0 = 0u, p1 = 0u;
     if (status == 0 && cmd_ptr && len >= 12 &&
         zvp_usb_rec_parse_cmd(cmd_ptr, (uint32_t)len, &opcode, &tid, &p0, &p1) &&
         zvp_usb_rec_is_custom_opcode(opcode)) {
-        zvp_usb_rec_sync_t *sy = (zvp_usb_rec_sync_t *)ctx->sync_state;
         if (sy) {
             pthread_mutex_lock(&sy->mu);
-            ctx->job_opcode = opcode;
-            ctx->job_tid = tid;
-            ctx->job_p0 = p0;
-            ctx->job_p1 = p1;
-            ctx->job_pending = true;
-            pthread_cond_signal(&sy->job_cv);
+            if (sy->session_open && !ctx->stop_req) {
+                ctx->job_opcode = opcode;
+                ctx->job_tid = tid;
+                ctx->job_p0 = p0;
+                ctx->job_p1 = p1;
+                ctx->job_pending = true;
+                pthread_cond_signal(&sy->job_cv);
+                pthread_mutex_unlock(&sy->mu);
+                return;
+            }
             pthread_mutex_unlock(&sy->mu);
-            return;
         }
     }
-    if (ctx->orig_recv_cb) {
-        ctx->orig_recv_cb(buf, len, status);
+    if (orig_cb) {
+        orig_cb(buf, len, status);
     }
 }
 
@@ -583,10 +634,21 @@ static int hook_ptpt_recv_data(void *buf, uint32_t max_len, zvp_ptpt_recv_cb_t c
     if (!ctx || !ctx->orig_recv_data) {
         return -1;
     }
-    ctx->rx_buf = buf;
-    ctx->rx_max_len = max_len;
-    ctx->orig_recv_cb = cb;
-    return ctx->orig_recv_data(buf, max_len, proxy_recv_cb);
+    zvp_fn_ptpt_recv_data_t orig_fn = ctx->orig_recv_data;
+    zvp_usb_rec_sync_t *sy = (zvp_usb_rec_sync_t *)ctx->sync_state;
+    if (sy) {
+        pthread_mutex_lock(&sy->mu);
+        ctx->rx_buf = buf;
+        ctx->rx_max_len = max_len;
+        ctx->orig_recv_cb = cb;
+        sy->session_open = true;
+        pthread_mutex_unlock(&sy->mu);
+    } else {
+        ctx->rx_buf = buf;
+        ctx->rx_max_len = max_len;
+        ctx->orig_recv_cb = cb;
+    }
+    return orig_fn(buf, max_len, proxy_recv_cb);
 }
 
 static void usb_rec_free_maps(zvp_usb_rec_sync_t *sy)
@@ -764,6 +826,7 @@ static uint32_t usb_rec_grab_audio(zvp_usb_rec_ctx_t *ctx, zvp_usb_rec_sync_t *s
         last = base + off;
         avail = cap;
     }
+    avail &= ~3u; /* 保持 4 字节对齐，确保批处理后续帧命中 ARM 64B 快速拷贝 */
     if (avail == 0u) return 0u;
 
     if (last + avail <= base + sz) {
@@ -794,6 +857,21 @@ static uint32_t usb_rec_build_flags(const zvp_usb_rec_ctx_t *ctx)
                     flags |= ZVP_USB_REC_INFO_FLAG_MOVIE_HD30P;
                 }
             }
+            if (ctx->craw->liro_installed) {
+                uint32_t shm_flags = 0u;
+                if (ctx->craw->ops.phys_read(ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, flags),
+                                             &shm_flags, sizeof(shm_flags)) == 0) {
+                    if (shm_flags & ZVP_CRAW_FLAG_W0_OPENGATE) {
+                        flags |= ZVP_USB_REC_INFO_FLAG_W0_OPENGATE;
+                    }
+                    if (shm_flags & (1u << 18)) {
+                        flags |= ZVP_USB_REC_INFO_FLAG_W0_UNCOMP;
+                    }
+                }
+            }
+        }
+        if (ctx->get_og_cb && ctx->get_og_cb(ctx->og_user) == 2) {
+            flags |= ZVP_USB_REC_INFO_FLAG_W0_OG24P;
         }
 #endif
     }
@@ -823,14 +901,33 @@ static int hook_ptpt_close(void)
 {
     zvp_usb_rec_ctx_t *ctx = g_active_usb_rec;
     zvp_fn_ptpt_close_t orig = ctx ? ctx->orig_close : NULL;
+    bool was_streaming = false;
     if (ctx) {
+        was_streaming = ctx->stream_active;
         ctx->stream_active = false;
+        ctx->pack12_enable = false;
+        ctx->pack12_rshift = 0u;
+        ctx->local_read_seq = 0u;
+        ctx->last_rec_state = 0u;
         if (ctx->craw) {
             ctx->craw->usb_stream_active = false;
+            /* 拔线/关机/切模式断开 PTP 时立即强制停录 W0，防止 DMA 继续跑拖死镜头收回或黑屏 */
+            if (ctx->craw->ops.phys_write &&
+                ctx->craw->liro_installed &&
+                ctx->craw->mode == ZVP_CRAW_LIRO_RAW_W0) {
+                uint32_t zero_rec = 0u;
+                (void)ctx->craw->ops.phys_write(
+                    ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, rec_state),
+                    &zero_rec, sizeof(zero_rec));
+            }
         }
         if (ctx->sync_state) {
             zvp_usb_rec_sync_t *sy = (zvp_usb_rec_sync_t *)ctx->sync_state;
             pthread_mutex_lock(&sy->mu);
+            /* 仅停掉自定义命令派发并唤醒等待线程，保留 orig_recv_cb/orig_getbuf_cb 让 orig() 内部取消回调正常透传给 libptp.so */
+            sy->session_open = false;
+            sy->session_gen++;
+            ctx->job_pending = false;
             ctx->send_status = -104;
             ctx->send_done = true;
             sy->send_waiting = false;
@@ -840,14 +937,38 @@ static int hook_ptpt_close(void)
             pthread_cond_broadcast(&sy->send_cv);
             pthread_cond_broadcast(&sy->mode_cv);
             pthread_mutex_unlock(&sy->mu);
+            if (sy->dbg_map_va) {
+                usb_rec_sync_ext_rseq(sy, 0u, false);
+            }
         }
-        ctx->dma_va = NULL;
-        ctx->dma_size = 0u;
-        ctx->dma_pa = 0u;
-        ctx->rx_buf = NULL;
-        ctx->rx_max_len = 0u;
     }
-    return orig ? orig() : 0;
+
+    int rc = orig ? orig() : 0;
+
+    if (ctx) {
+        if (ctx->sync_state) {
+            zvp_usb_rec_sync_t *sy = (zvp_usb_rec_sync_t *)ctx->sync_state;
+            pthread_mutex_lock(&sy->mu);
+            ctx->dma_va = NULL;
+            ctx->dma_size = 0u;
+            ctx->dma_pa = 0u;
+            ctx->rx_buf = NULL;
+            ctx->rx_max_len = 0u;
+            pthread_mutex_unlock(&sy->mu);
+        } else {
+            ctx->dma_va = NULL;
+            ctx->dma_size = 0u;
+            ctx->dma_pa = 0u;
+            ctx->rx_buf = NULL;
+            ctx->rx_max_len = 0u;
+        }
+        if (was_streaming) {
+            usb_rec_logf(ctx, "[usb_rec] PTPT_close (stream stopped, W0 disarmed)");
+        } else {
+            usb_rec_logf(ctx, "[usb_rec] PTPT_close");
+        }
+    }
+    return rc;
 }
 
 static void pick_tx_buffer(const zvp_usb_rec_ctx_t *ctx, uint8_t **out_tx, uint32_t *out_cap)
@@ -951,6 +1072,92 @@ typedef struct usb_rec_pingpong {
     uint64_t (*mono_fn)(void);
 } usb_rec_pingpong_t;
 
+static void copy_pool_run_slice(zvp_usb_rec_sync_t *sy, uint32_t id)
+{
+    uint32_t nt = sy->cp_started_cnt + 1u;
+    size_t chunk = (sy->cp_total / (size_t)nt) & ~(size_t)63u;
+    size_t off = (size_t)id * chunk;
+    size_t len = (id == nt - 1u) ? (sy->cp_total - off) : chunk;
+    usb_rec_fast_copy(sy->cp_dst + off, sy->cp_src + off, len);
+}
+
+static void *copy_pool_worker_fn(void *arg)
+{
+    zvp_usb_cp_worker_arg_t *a = (zvp_usb_cp_worker_arg_t *)arg;
+    zvp_usb_rec_sync_t *sy = a->sy;
+    uint32_t id = a->id;
+    uint32_t seen = 0u;
+    for (;;) {
+        pthread_mutex_lock(&sy->cp_mu);
+        while (sy->cp_gen == seen && !sy->cp_stop) {
+            pthread_cond_wait(&sy->cp_go_cv, &sy->cp_mu);
+        }
+        if (sy->cp_stop) {
+            pthread_mutex_unlock(&sy->cp_mu);
+            break;
+        }
+        seen = sy->cp_gen;
+        pthread_mutex_unlock(&sy->cp_mu);
+
+        copy_pool_run_slice(sy, id);
+
+        pthread_mutex_lock(&sy->cp_mu);
+        sy->cp_done_cnt++;
+        if (sy->cp_done_cnt >= sy->cp_started_cnt) {
+            pthread_cond_signal(&sy->cp_done_cv);
+        }
+        pthread_mutex_unlock(&sy->cp_mu);
+    }
+    return NULL;
+}
+
+static void copy_pool_ensure_started(zvp_usb_rec_sync_t *sy)
+{
+    if (!sy || sy->cp_init_tried) return;
+    sy->cp_init_tried = true;
+    zvp_usb_fn_pthread_create_t fn_create =
+        (zvp_usb_fn_pthread_create_t)resolve_pthread_sym("pthread_create");
+    if (!fn_create) return;
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        sy->cp_args[i].sy = sy;
+        sy->cp_args[i].id = i + 1u;
+        pthread_t tid = 0;
+        if (fn_create(&tid, NULL, copy_pool_worker_fn, &sy->cp_args[i]) == 0) {
+            sy->cp_tids[sy->cp_started_cnt++] = tid;
+        }
+    }
+}
+
+static void usb_rec_parallel_copy(zvp_usb_rec_ctx_t *ctx, void *dst, const void *src, size_t len)
+{
+    zvp_usb_rec_sync_t *sy = ctx ? (zvp_usb_rec_sync_t *)ctx->sync_state : NULL;
+    if (!sy || len < 262144u) {
+        usb_rec_fast_copy(dst, src, len);
+        return;
+    }
+    copy_pool_ensure_started(sy);
+    if (sy->cp_started_cnt == 0u) {
+        usb_rec_fast_copy(dst, src, len);
+        return;
+    }
+    pthread_mutex_lock(&sy->cp_mu);
+    sy->cp_dst = (uint8_t *)dst;
+    sy->cp_src = (const uint8_t *)src;
+    sy->cp_total = len;
+    sy->cp_done_cnt = 0u;
+    sy->cp_gen++;
+    pthread_cond_broadcast(&sy->cp_go_cv);
+    pthread_mutex_unlock(&sy->cp_mu);
+
+    copy_pool_run_slice(sy, 0u);
+
+    pthread_mutex_lock(&sy->cp_mu);
+    while (sy->cp_done_cnt < sy->cp_started_cnt && !sy->cp_stop) {
+        pthread_cond_wait(&sy->cp_done_cv, &sy->cp_mu);
+    }
+    pthread_mutex_unlock(&sy->cp_mu);
+}
+
 static void pingpong_init(usb_rec_pingpong_t *pp, zvp_usb_rec_ctx_t *ctx,
                           uint8_t *tx_buf, uint32_t tx_cap,
                           uint32_t max_frames, uint32_t total_container,
@@ -964,7 +1171,15 @@ static void pingpong_init(usb_rec_pingpong_t *pp, zvp_usb_rec_ctx_t *ctx,
     uint32_t half_cap = zvp_usb_rec_calc_half_chunk_size(tx_cap);
     if (half_cap >= 4096u && total_container > 65536u) {
         uint32_t chunk_cap = half_cap;
-        if (max_frames == 1u && total_container <= half_cap && (total_container / 2u) >= 32768u) {
+        /* 大帧/批量采用 2.0 MiB (2,096,640 B, 64B对齐且避开1024B ZLP) 黄金分片：
+         * 兼顾实测 USB 3.2 峰值吞吐 (213 MB/s) 与首片低延迟 (~9.8ms)，最大化 CPU/USB 重叠 */
+        const uint32_t pipe_cap_large = 2096640u;
+        const uint32_t pipe_cap_mid   = 1048064u;
+        if (total_container > (3u * 1048576u) && chunk_cap > pipe_cap_large) {
+            chunk_cap = pipe_cap_large;
+        } else if (total_container > (1536u * 1024u) && chunk_cap > pipe_cap_mid) {
+            chunk_cap = pipe_cap_mid;
+        } else if (max_frames == 1u && total_container <= half_cap && (total_container / 2u) >= 32768u) {
             /* 单帧小于半区时适度对半切分，确保单帧也能实现 CPU copy 与 USB DMA 重叠 */
             uint32_t split = ((total_container / 2u) + 63u) & ~63u;
             if ((split % ZVP_USB_REC_MAX_PACKET) == 0u && split > 512u + 64u) {
@@ -1021,7 +1236,7 @@ static int pingpong_push(usb_rec_pingpong_t *pp, const uint8_t *src, uint32_t le
         uint32_t n = (len - off <= space) ? (len - off) : space;
         uint64_t tc0 = pp->mono_fn ? pp->mono_fn() : 0u;
         if (fast_copy) {
-            usb_rec_fast_copy(pp->bufs[pp->cur] + pp->used, src + off, n);
+            usb_rec_parallel_copy(pp->ctx, pp->bufs[pp->cur] + pp->used, src + off, n);
         } else {
             memcpy(pp->bufs[pp->cur] + pp->used, src + off, n);
         }
@@ -1147,10 +1362,20 @@ static int pingpong_push_pack12(usb_rec_pingpong_t *pp, const uint8_t *src_bytes
 
 static void handle_usb_rec_job(zvp_usb_rec_ctx_t *ctx,
                                uint16_t opcode, uint32_t tid,
-                               uint32_t p0, uint32_t p1)
+                               uint32_t p0, uint32_t p1,
+                               uint32_t job_gen)
 {
     uint8_t *tx_buf = NULL;
     uint32_t tx_cap = 0u;
+    zvp_usb_rec_sync_t *sy_chk = (zvp_usb_rec_sync_t *)ctx->sync_state;
+    if (sy_chk) {
+        pthread_mutex_lock(&sy_chk->mu);
+        bool alive = sy_chk->session_open && sy_chk->session_gen == job_gen && !ctx->stop_req;
+        pthread_mutex_unlock(&sy_chk->mu);
+        if (!alive) {
+            return;
+        }
+    }
     pick_tx_buffer(ctx, &tx_buf, &tx_cap);
     if (!tx_buf || tx_cap < 4096u) {
         usb_rec_logf(ctx, "[usb_rec] no valid tx dma buf (dma=%p/%u rx=%p/%u)",
@@ -1220,9 +1445,13 @@ static void handle_usb_rec_job(zvp_usb_rec_ctx_t *ctx,
             zvp_usb_rec_build_ptp_hdr(tx_buf, 12u, ZVP_USB_REC_PTP_TYPE_RESP, ZVP_USB_REC_PTP_RESP_OK, tid);
             (void)send_chunk_sync(ctx, tx_buf, 12u);
         }
-        usb_rec_logf(ctx, "[usb_rec] op=0x%04x tid=%u dma=%u slots=%u stride=%u flags=0x%x",
-                     (unsigned)opcode, (unsigned)tid, (unsigned)ctx->dma_size,
-                     (unsigned)slots, (unsigned)stride, (unsigned)flags);
+        static uint32_t s_last_info_flags = 0xFFFFFFFFu;
+        if (opcode != ZVP_USB_REC_OP_INFO || ctx->info_calls <= 2u || flags != s_last_info_flags) {
+            s_last_info_flags = flags;
+            usb_rec_logf(ctx, "[usb_rec] op=0x%04x tid=%u dma=%u slots=%u stride=%u flags=0x%x",
+                         (unsigned)opcode, (unsigned)tid, (unsigned)ctx->dma_size,
+                         (unsigned)slots, (unsigned)stride, (unsigned)flags);
+        }
     } else if (opcode == ZVP_USB_REC_OP_PULL || opcode == ZVP_USB_REC_OP_PULL_BATCH) {
         ctx->pull_calls++;
         bool is_batch = (opcode == ZVP_USB_REC_OP_PULL_BATCH);
@@ -1485,9 +1714,9 @@ static void handle_usb_rec_job(zvp_usb_rec_ctx_t *ctx,
             }
         }
     } else if (opcode == ZVP_USB_REC_OP_REC_CTRL) {
-        /* 纯 USB 外录启停: 直接置 SHM->rec_state=1/0 驱动 ~189Hz CamAif LIRO Hook，全程零 SD 卡接触 */
-        uint32_t want_rec = (p0 != 0u) ? 1u : 0u;
-        uint32_t want_uncomp = (p1 != 0u) ? 1u : 0u;
+        /* 纯 USB 外录控制: p0=0 停录, p0=1 开录, p0=2 仅远程切换规格/编码 (bit0=uncomp, bit1=og, bit2=24p) */
+        uint32_t want_rec = p0;
+        uint32_t want_uncomp = (p1 & 1u) ? 1u : 0u;
         int rc = -1;
         if (ctx->craw && ctx->craw->ops.phys_read && ctx->craw->ops.phys_write) {
             zvp_craw_shm_t shm;
@@ -1495,28 +1724,117 @@ static void handle_usb_rec_job(zvp_usb_rec_ctx_t *ctx,
             if (ctx->craw->ops.phys_read(ZVP_CRAW_SHM_PA, &shm, sizeof(shm)) == 0 &&
                 shm.magic == ZVP_CRAW_SHM_MAGIC &&
                 shm.mode == ZVP_CRAW_LIRO_RAW_W0) {
-                if (want_rec != 0u) {
-                    uint32_t new_flags = want_uncomp
-                                             ? (shm.flags | (1u << 18))
-                                             : (shm.flags & ~(1u << 18));
-                    (void)ctx->craw->ops.phys_write(
-                        ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, flags),
-                        &new_flags, sizeof(new_flags));
-                    ctx->local_read_seq = 0u;
-                    ctx->last_rec_state = 0u;
-                    zvp_usb_rec_sync_t *sy = (zvp_usb_rec_sync_t *)ctx->sync_state;
-                    if (sy) {
-                        usb_rec_sync_ext_rseq(sy, 0u, true);
+                if (want_rec == 2u) {
+                    if (shm.rec_state != 0u) {
+                        rc = -16; /* 录像中禁止切换规格 */
+                    } else {
+                        uint32_t want_og = (p1 & 2u) ? 1u : 0u;
+                        uint32_t want_24p = (p1 & 4u) ? 1u : 0u;
+                        uint8_t og_preset = want_og ? (want_24p ? 2u : 1u) : 0u;
+                        int og_rc = 0;
+                        if (ctx->set_og_cb) {
+                            og_rc = ctx->set_og_cb(ctx->og_user, og_preset);
+                        }
+                        uint32_t want_w = want_og ? ZVP_CRAW_W0_OG_W : ZVP_CRAW_W0_HD_W;
+                        uint32_t want_h = want_og ? ZVP_CRAW_W0_OG_H : ZVP_CRAW_W0_HD_H;
+                        uint32_t want_stride = want_og
+                                                   ? (want_uncomp ? ZVP_CRAW_W0_OG_UNCOMP_STRIDE : ZVP_CRAW_W0_OG_CRAW_STRIDE)
+                                                   : (want_uncomp ? ZVP_CRAW_W0_HD_UNCOMP_STRIDE : ZVP_CRAW_W0_HD_CRAW_STRIDE);
+                        uint32_t pool_bytes = (ctx->craw->pool_allocated && ctx->craw->block_count > 0u)
+                                                  ? ctx->craw->blocks[0].size
+                                                  : shm.ring_total_bytes;
+                        uint32_t want_slots = (want_stride > 0u) ? (pool_bytes / want_stride) : 0u;
+                        if (og_rc != 0) {
+                            rc = og_rc;
+                        } else if (want_slots < 2u) {
+                            rc = -2;
+                        } else {
+                            uint32_t new_flags = shm.flags;
+                            new_flags = want_og ? (new_flags | ZVP_CRAW_FLAG_W0_OPENGATE)
+                                                : (new_flags & ~ZVP_CRAW_FLAG_W0_OPENGATE);
+                            new_flags = want_uncomp ? (new_flags | (1u << 18))
+                                                    : (new_flags & ~(1u << 18));
+                            (void)ctx->craw->ops.phys_write(
+                                ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, flags),
+                                &new_flags, sizeof(new_flags));
+                            uint32_t ring_geom[2] = { want_stride, want_slots };
+                            (void)ctx->craw->ops.phys_write(
+                                ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, frame_stride),
+                                ring_geom, sizeof(ring_geom));
+                            uint32_t wh[2] = { want_w, want_h };
+                            (void)ctx->craw->ops.phys_write(
+                                ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, target_w),
+                                wh, sizeof(wh));
+                            ctx->craw->frame_bytes = want_stride;
+                            ctx->craw->total_slots = want_slots;
+                            ctx->craw_stride = want_stride;
+                            ctx->craw_slots = want_slots;
+                            rc = 0;
+                        }
+                        usb_rec_logf(ctx, "[usb_rec] REC_CTRL preset=%u uncomp=%u slots=%u stride=0x%x rc=%d",
+                                     (unsigned)og_preset, (unsigned)want_uncomp,
+                                     (unsigned)ctx->craw->total_slots,
+                                     (unsigned)ctx->craw->frame_bytes, rc);
+                    }
+                } else if (want_rec != 0u) {
+                    if (shm.rec_state != 0u) {
+                        /* 防重入: 已在录制中时禁止重复修改 stride/flags，避免运行态几何错乱 */
+                        rc = 0;
+                    } else {
+                    /* 动态匹配 16:9 HD (2016x1134) / 3:2 片门 (2016x1336) 与 cRAW / 无压真 12-bit 环步长 */
+                    uint32_t want_og = (shm.flags & ZVP_CRAW_FLAG_W0_OPENGATE) ? 1u : 0u;
+                    uint32_t want_stride = want_og
+                                               ? (want_uncomp ? ZVP_CRAW_W0_OG_UNCOMP_STRIDE : ZVP_CRAW_W0_OG_CRAW_STRIDE)
+                                               : (want_uncomp ? ZVP_CRAW_W0_HD_UNCOMP_STRIDE : ZVP_CRAW_W0_HD_CRAW_STRIDE);
+                    uint32_t pool_bytes = (ctx->craw->pool_allocated && ctx->craw->block_count > 0u)
+                                              ? ctx->craw->blocks[0].size
+                                              : shm.ring_total_bytes;
+                    uint32_t want_slots = (want_stride > 0u) ? (pool_bytes / want_stride) : 0u;
+                    if (want_slots < 2u) {
+                        usb_rec_logf(ctx, "[usb_rec] REC_CTRL pool too small for og=%u uncomp=%u pool=0x%x stride=0x%x",
+                                     (unsigned)want_og, (unsigned)want_uncomp, (unsigned)pool_bytes, (unsigned)want_stride);
+                        rc = -2;
+                    } else {
+                        uint32_t ring_geom[2] = { want_stride, want_slots };
+                        (void)ctx->craw->ops.phys_write(
+                            ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, frame_stride),
+                            ring_geom, sizeof(ring_geom));
+                        ctx->craw->frame_bytes = want_stride;
+                        ctx->craw->total_slots = want_slots;
+                        ctx->craw_stride = want_stride;
+                        ctx->craw_slots = want_slots;
+
+                        uint32_t new_flags = want_uncomp
+                                                 ? (shm.flags | (1u << 18))
+                                                 : (shm.flags & ~(1u << 18));
+                        (void)ctx->craw->ops.phys_write(
+                            ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, flags),
+                            &new_flags, sizeof(new_flags));
+                        ctx->local_read_seq = 0u;
+                        ctx->last_rec_state = 0u;
+                        zvp_usb_rec_sync_t *sy = (zvp_usb_rec_sync_t *)ctx->sync_state;
+                        if (sy) {
+                            usb_rec_sync_ext_rseq(sy, 0u, true);
+                        }
+                        rc = ctx->craw->ops.phys_write(
+                            ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, rec_state),
+                            &want_rec, sizeof(want_rec));
+                    }
+                    }
+                } else {
+                    rc = ctx->craw->ops.phys_write(
+                        ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, rec_state),
+                        &want_rec, sizeof(want_rec));
+                    if (rc == 0) {
+                        usleep(80000u); /* 等待 CamAif Hook 完成 w0_raw_disarm() 与寄存器还原 */
                     }
                 }
-                rc = ctx->craw->ops.phys_write(
-                    ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, rec_state),
-                    &want_rec, sizeof(want_rec));
-                if (want_rec == 0u && rc == 0) {
-                    usleep(80000u); /* 等待 CamAif Hook 完成 w0_raw_disarm() 与寄存器还原 */
-                }
-                usb_rec_logf(ctx, "[usb_rec] REC_CTRL rec=%u uncomp=%u rc=%d",
-                             (unsigned)want_rec, (unsigned)want_uncomp, rc);
+                usb_rec_logf(ctx, "[usb_rec] REC_CTRL rec=%u og=%u uncomp=%u slots=%u stride=0x%x rc=%d",
+                             (unsigned)want_rec,
+                             (unsigned)((shm.flags & ZVP_CRAW_FLAG_W0_OPENGATE) ? 1u : 0u),
+                             (unsigned)want_uncomp,
+                             (unsigned)ctx->craw->total_slots,
+                             (unsigned)ctx->craw->frame_bytes, rc);
             }
         }
         uint32_t max_chunk = zvp_usb_rec_calc_chunk_size(tx_cap, 0u, ZVP_USB_REC_MAX_PACKET);
@@ -1605,8 +1923,23 @@ static void handle_usb_rec_job(zvp_usb_rec_ctx_t *ctx,
     }
 
 rearm_rx:
-    if (ctx->orig_recv_data && ctx->rx_buf && !ctx->stop_req) {
-        (void)ctx->orig_recv_data(ctx->rx_buf, ctx->rx_max_len, proxy_recv_cb);
+    {
+        void *rb = NULL;
+        uint32_t rlen = 0u;
+        zvp_fn_ptpt_recv_data_t recv_fn = NULL;
+        if (sy_chk) {
+            pthread_mutex_lock(&sy_chk->mu);
+            if (sy_chk->session_open && sy_chk->session_gen == job_gen &&
+                !ctx->stop_req && ctx->rx_buf && ctx->orig_recv_data) {
+                rb = ctx->rx_buf;
+                rlen = ctx->rx_max_len;
+                recv_fn = ctx->orig_recv_data;
+            }
+            pthread_mutex_unlock(&sy_chk->mu);
+        }
+        if (recv_fn && rb) {
+            (void)recv_fn(rb, rlen, proxy_recv_cb);
+        }
     }
 }
 
@@ -1628,10 +1961,11 @@ static void *usb_rec_worker_fn(void *arg)
         uint32_t tid = ctx->job_tid;
         uint32_t p0 = ctx->job_p0;
         uint32_t p1 = ctx->job_p1;
+        uint32_t gen = sy->session_gen;
         ctx->job_pending = false;
         pthread_mutex_unlock(&sy->mu);
 
-        handle_usb_rec_job(ctx, op, tid, p0, p1);
+        handle_usb_rec_job(ctx, op, tid, p0, p1, gen);
     }
     usb_rec_logf(ctx, "[usb_rec] worker thread exiting");
     return NULL;
@@ -1646,6 +1980,9 @@ static int ensure_worker_started(zvp_usb_rec_ctx_t *ctx)
     pthread_cond_init(&sy->job_cv, NULL);
     pthread_cond_init(&sy->send_cv, NULL);
     pthread_cond_init(&sy->mode_cv, NULL);
+    pthread_mutex_init(&sy->cp_mu, NULL);
+    pthread_cond_init(&sy->cp_go_cv, NULL);
+    pthread_cond_init(&sy->cp_done_cv, NULL);
     sy->mem_fd = -1;
     sy->ring_mem_fd = -1;
     ctx->sync_state = sy;
@@ -1655,6 +1992,9 @@ static int ensure_worker_started(zvp_usb_rec_ctx_t *ctx)
         (zvp_usb_fn_pthread_create_t)resolve_pthread_sym("pthread_create");
     pthread_t tid = 0;
     if (!fn_create || fn_create(&tid, NULL, usb_rec_worker_fn, ctx) != 0) {
+        pthread_cond_destroy(&sy->cp_done_cv);
+        pthread_cond_destroy(&sy->cp_go_cv);
+        pthread_mutex_destroy(&sy->cp_mu);
         pthread_cond_destroy(&sy->mode_cv);
         pthread_cond_destroy(&sy->send_cv);
         pthread_cond_destroy(&sy->job_cv);
@@ -1671,6 +2011,16 @@ static int ensure_worker_started(zvp_usb_rec_ctx_t *ctx)
 static void uninstall_libptp_hooks(zvp_usb_rec_ctx_t *ctx)
 {
     if (!ctx || !ctx->hooks_installed) return;
+    if (ctx->sync_state) {
+        zvp_usb_rec_sync_t *sy = (zvp_usb_rec_sync_t *)ctx->sync_state;
+        pthread_mutex_lock(&sy->mu);
+        sy->session_open = false;
+        sy->session_gen++;
+        ctx->job_pending = false;
+        ctx->orig_recv_cb = NULL;
+        ctx->orig_getbuf_cb = NULL;
+        pthread_mutex_unlock(&sy->mu);
+    }
     /* 仅当 libptp.so 仍映射在当前进程时写回原始 GOT 值，防止模块 dlclose 后写野地址 */
     libptp_got_scan_t scan;
     memset(&scan, 0, sizeof(scan));
@@ -1715,6 +2065,17 @@ void zvp_usb_rec_attach_craw(zvp_usb_rec_ctx_t *ctx, struct zvp_craw_ctx *craw)
 {
     if (!ctx) return;
     ctx->craw = craw;
+}
+
+void zvp_usb_rec_attach_opengate_cb(zvp_usb_rec_ctx_t *ctx,
+                                    int (*set_cb)(void *user, uint8_t og_preset),
+                                    int (*get_cb)(void *user),
+                                    void *user)
+{
+    if (!ctx) return;
+    ctx->set_og_cb = set_cb;
+    ctx->get_og_cb = get_cb;
+    ctx->og_user = user;
 }
 
 int zvp_usb_rec_poll(zvp_usb_rec_ctx_t *ctx, uint64_t now_ms,
@@ -1794,11 +2155,31 @@ int zvp_usb_rec_poll(zvp_usb_rec_ctx_t *ctx, uint64_t now_ms,
 
     if (!scan.found_libptp) {
         if (ctx->hooks_installed) {
+            if (ctx->sync_state) {
+                zvp_usb_rec_sync_t *sy = (zvp_usb_rec_sync_t *)ctx->sync_state;
+                pthread_mutex_lock(&sy->mu);
+                sy->session_open = false;
+                sy->session_gen++;
+                ctx->job_pending = false;
+                ctx->orig_recv_cb = NULL;
+                ctx->orig_getbuf_cb = NULL;
+                ctx->dma_va = NULL;
+                ctx->dma_size = 0u;
+                ctx->dma_pa = 0u;
+                ctx->rx_buf = NULL;
+                ctx->rx_max_len = 0u;
+                pthread_mutex_unlock(&sy->mu);
+            } else {
+                ctx->orig_recv_cb = NULL;
+                ctx->orig_getbuf_cb = NULL;
+                ctx->dma_va = NULL;
+                ctx->dma_size = 0u;
+                ctx->dma_pa = 0u;
+                ctx->rx_buf = NULL;
+                ctx->rx_max_len = 0u;
+            }
             ctx->hooks_installed = false;
             ctx->libptp_base = 0u;
-            ctx->dma_va = NULL;
-            ctx->dma_size = 0u;
-            ctx->rx_buf = NULL;
             usb_rec_logf(ctx, "[usb_rec] libptp.so unloaded");
         }
         return 0;
@@ -1886,10 +2267,26 @@ void zvp_usb_rec_shutdown(zvp_usb_rec_ctx_t *ctx)
             (void)fn_join((pthread_t)(uintptr_t)ctx->worker_tid, NULL);
         }
         ctx->worker_tid = 0u;
+        if (sy->cp_started_cnt > 0u) {
+            pthread_mutex_lock(&sy->cp_mu);
+            sy->cp_stop = true;
+            pthread_cond_broadcast(&sy->cp_go_cv);
+            pthread_cond_broadcast(&sy->cp_done_cv);
+            pthread_mutex_unlock(&sy->cp_mu);
+            if (fn_join) {
+                for (uint32_t i = 0u; i < sy->cp_started_cnt; ++i) {
+                    (void)fn_join(sy->cp_tids[i], NULL);
+                }
+            }
+            sy->cp_started_cnt = 0u;
+        }
         if (sy->dbg_map_va) {
             usb_rec_sync_ext_rseq(sy, 0u, false);
         }
         usb_rec_free_maps(sy);
+        pthread_cond_destroy(&sy->cp_done_cv);
+        pthread_cond_destroy(&sy->cp_go_cv);
+        pthread_mutex_destroy(&sy->cp_mu);
         pthread_cond_destroy(&sy->mode_cv);
         pthread_cond_destroy(&sy->send_cv);
         pthread_cond_destroy(&sy->job_cv);

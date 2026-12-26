@@ -877,6 +877,25 @@ bool zvp_input_step_power_state(volatile bool *io_power_off_seen,
     return false;
 }
 
+bool zvp_input_clear_suspend_on_input(volatile bool *io_suspend_active,
+                                      uint32_t keycode,
+                                      uint32_t w2)
+{
+    if (!io_suspend_active || !__atomic_load_n(io_suspend_active, __ATOMIC_ACQUIRE)) {
+        return false;
+    }
+    if (zvp_input_is_power_keycode(keycode)) {
+        if (w2 != 0u) {
+            return false;
+        }
+        return __atomic_exchange_n(io_suspend_active, false, __ATOMIC_ACQ_REL);
+    }
+    if (keycode != 0u && !zvp_input_is_sensor_noise_keycode(keycode)) {
+        return __atomic_exchange_n(io_suspend_active, false, __ATOMIC_ACQ_REL);
+    }
+    return false;
+}
+
 static bool is_passthrough_hw_key(uint32_t keycode)
 {
     /* 快门半按/全按与电源关机开关（覆盖 0x15010010..0x1501001F）在任何状态下直通原厂 */

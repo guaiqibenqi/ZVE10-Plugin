@@ -1404,3 +1404,108 @@ int zvp_hal_scan_m4root_clips(zvp_clip_baseline_t *io_base,
     return 0;
 }
 #endif /* ZVP_FEAT_VIDEO_META */
+
+#if ZVP_FEAT_DOUBLE_EXP
+/* 单句柄顺序扫描 JPEG 文件中的内嵌 FFD8FF 候选偏移，把 100+ 次 Fsys_Open 压成 1 次 */
+int zvp_hal_scan_sd_jpeg_offsets(const char *path, size_t start_off,
+                                 uint64_t *out_offsets, int max_offsets, int *out_count)
+{
+    if (out_count) *out_count = 0;
+    if (!path || !path[0] || !out_offsets || max_offsets <= 0) return -EINVAL;
+
+    uint8_t *buf = (uint8_t *)malloc(65536u + 2u);
+    if (!buf) return -ENOMEM;
+
+    int found = 0;
+    size_t pos = start_off;
+    size_t tail_len = 0u;
+    int err = 0;
+
+    if (is_fsys_drive_path(path)) {
+        resolve_fsys_syms();
+        if (!s_fsys_open || !s_fsys_read || !s_fsys_close) {
+            free(buf);
+            return -ENOSYS;
+        }
+        zvp_hal_fsys_io_lock();
+        int fh = -1;
+        int rc = s_fsys_open(path, &fh, 0);
+        if (rc != 0 || fh < 0) {
+            zvp_hal_fsys_io_unlock();
+            free(buf);
+            return rc ? rc : -ENOENT;
+        }
+        if (start_off > 0u && s_fsys_seek) {
+            int64_t out_pos = 0;
+            (void)s_fsys_seek(fh, (int64_t)start_off, 0, &out_pos);
+        }
+        while (found < max_offsets) {
+            size_t got = 0u;
+            while (got < 65536u) {
+                size_t want = 65536u - got;
+                if (want > 16384u) want = 16384u;
+                int rd = s_fsys_read(fh, buf + tail_len + got, (uint32_t)want);
+                if (rd < 0) {
+                    err = rd;
+                    break;
+                }
+                if (rd == 0) break;
+                got += (size_t)rd;
+            }
+            if (got == 0u) break;
+            size_t wlen = tail_len + got;
+            size_t base = pos - tail_len;
+            for (size_t i = 0u; i + 2u < wlen && found < max_offsets; ++i) {
+                if (buf[i] == 0xFFu && buf[i + 1u] == 0xD8u && buf[i + 2u] == 0xFFu) {
+                    size_t abs_off = base + i;
+                    if (abs_off > 0u) {
+                        out_offsets[found++] = (uint64_t)abs_off;
+                    }
+                }
+            }
+            if (err != 0) break;
+            tail_len = wlen >= 2u ? 2u : wlen;
+            if (tail_len > 0u) memmove(buf, buf + wlen - tail_len, tail_len);
+            pos += got;
+            if (got < 65536u) break;
+        }
+        (void)s_fsys_close(fh);
+        zvp_hal_fsys_io_unlock();
+    } else {
+        int fd = open(path, O_RDONLY);
+        if (fd < 0) {
+            free(buf);
+            return -(errno > 0 ? errno : ENOENT);
+        }
+        if (start_off > 0u) (void)lseek(fd, (off_t)start_off, SEEK_SET);
+        while (found < max_offsets) {
+            ssize_t n = read(fd, buf + tail_len, 65536u);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                err = -(errno > 0 ? errno : EIO);
+                break;
+            }
+            if (n == 0) break;
+            size_t got = (size_t)n;
+            size_t wlen = tail_len + got;
+            size_t base = pos - tail_len;
+            for (size_t i = 0u; i + 2u < wlen && found < max_offsets; ++i) {
+                if (buf[i] == 0xFFu && buf[i + 1u] == 0xD8u && buf[i + 2u] == 0xFFu) {
+                    size_t abs_off = base + i;
+                    if (abs_off > 0u) {
+                        out_offsets[found++] = (uint64_t)abs_off;
+                    }
+                }
+            }
+            tail_len = wlen >= 2u ? 2u : wlen;
+            if (tail_len > 0u) memmove(buf, buf + wlen - tail_len, tail_len);
+            pos += got;
+        }
+        close(fd);
+    }
+
+    free(buf);
+    if (out_count) *out_count = found;
+    return err;
+}
+#endif /* ZVP_FEAT_DOUBLE_EXP */

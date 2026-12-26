@@ -42,9 +42,6 @@ typedef struct zvp_share_ui_ctx {
     lv_obj_t *btn_qr;
     lv_obj_t *lbl_qr_val;
 
-    lv_obj_t *btn_localsend;
-    lv_obj_t *lbl_localsend_val;
-
     lv_obj_t *btn_ftp_auto;
     lv_obj_t *lbl_ftp_auto_val;
 
@@ -735,15 +732,6 @@ static void on_qr_clicked(lv_event_t *e)
     share_open_qr_modal(&rt->ui, rt);
 }
 
-static void on_localsend_clicked(lv_event_t *e)
-{
-    (void)e;
-    zvp_runtime_t *rt = zvp_runtime_get();
-    if (!rt) return;
-    (void)zvp_share_toggle_localsend(&rt->share);
-    zvp_ui_refresh(&rt->ui);
-}
-
 static void on_ftp_auto_clicked(lv_event_t *e)
 {
     (void)e;
@@ -862,14 +850,11 @@ void zvp_ui_share_subpage_build(zvp_ui_t *ui, lv_obj_t *page,
                                    ZVP_TR("热点信道", "AP Channel", "Kênh AP", "APチャンネル", "ช่องสัญญาณ AP", "Kanal AP", "熱點通道"),
                                    on_channel_clicked, &s_sh.lbl_channel_val);
 
-    /* 行 2 (y=212, h=70): 网页快传码 / LocalSend v2 / FTP 自动推 */
-    s_sh.btn_qr        = make_tile(win, 16, 212, 196, 70,
+    /* 行 2 (y=212, h=70): 网页快传码 / FTP 自动推（对称两列铺满 608px） */
+    s_sh.btn_qr        = make_tile(win, 16, 212, 299, 70,
                                    ZVP_TR("网页快传码", "QR Connect", "Mã QR Web", "QR接続", "คิวอาร์โค้ด", "Koneksi QR", "網頁快傳碼"),
                                    on_qr_clicked, &s_sh.lbl_qr_val);
-    s_sh.btn_localsend = make_tile(win, 222, 212, 196, 70,
-                                   "LocalSend v2",
-                                   on_localsend_clicked, &s_sh.lbl_localsend_val);
-    s_sh.btn_ftp_auto  = make_tile(win, 428, 212, 196, 70,
+    s_sh.btn_ftp_auto  = make_tile(win, 325, 212, 299, 70,
                                    ZVP_TR("FTP 边拍边推", "FTP Auto", "FTP tự động", "FTP自動送信", "FTP ส่งอัตโนมัติ", "FTP Oto", "FTP 邊拍邊推"),
                                    on_ftp_auto_clicked, &s_sh.lbl_ftp_auto_val);
 
@@ -996,20 +981,6 @@ void zvp_ui_share_subpage_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
     zvp_ui_set_label_if_changed(s_sh.lbl_qr_val,
                                 ZVP_TR("扫码打开 >", "Show QR >", "Mở QR >", "表示 >", "แสดง QR >", "Lihat QR >", "掃碼開啟 >"));
 
-    zvp_ui_set_m1_card_active(s_sh.btn_localsend, sh->cfg.localsend_enabled != 0u);
-    char lsb[40];
-    if (!sh->cfg.localsend_enabled) {
-        snprintf(lsb, sizeof(lsb), "%s", ZVP_TR("已关闭", "OFF", "Tắt", "無効", "ปิด", "OFF", "已關閉"));
-    } else if (sh->ls_running && sh->ls_peer_count > 0u) {
-        snprintf(lsb, sizeof(lsb), ZVP_TR("在线 %u 台", "%u peers", "%u thiết bị", "%u台接続", "%u เครื่อง", "%u peer", "線上 %u 臺"),
-                 (unsigned)sh->ls_peer_count);
-    } else if (sh->ls_running) {
-        snprintf(lsb, sizeof(lsb), "%s", ZVP_TR("监听 53317", "UDP 53317", "UDP 53317", "UDP 53317", "UDP 53317", "UDP 53317", "監聽 53317"));
-    } else {
-        snprintf(lsb, sizeof(lsb), "%s", ZVP_TR("已启用", "Enabled", "Đã bật", "有効", "เปิด", "Aktif", "已啟用"));
-    }
-    zvp_ui_set_label_if_changed(s_sh.lbl_localsend_val, lsb);
-
     bool ftp_auto = (sh->cfg.ftp_enabled != 0u && sh->cfg.ftp_auto_push != 0u);
     zvp_ui_set_m1_card_active(s_sh.btn_ftp_auto, ftp_auto);
     zvp_ui_set_label_if_changed(
@@ -1113,7 +1084,7 @@ bool zvp_ui_share_subpage_on_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t act_m
         if (act_mask & ZVP_ACT_NAV_UP) zvp_ui_set_focus_obj(ui, s_sh.btn_toggle);
         else if (act_mask & (ZVP_ACT_NAV_LEFT | ZVP_ACT_DIAL_PREV)) zvp_ui_set_focus_obj(ui, s_sh.btn_wifi_mode);
         else if (act_mask & (ZVP_ACT_NAV_RIGHT | ZVP_ACT_DIAL_NEXT)) zvp_ui_set_focus_obj(ui, s_sh.btn_channel);
-        else if (act_mask & ZVP_ACT_NAV_DOWN) zvp_ui_set_focus_obj(ui, s_sh.btn_localsend);
+        else if (act_mask & ZVP_ACT_NAV_DOWN) zvp_ui_set_focus_obj(ui, s_sh.btn_qr);
         else if (act_mask & ZVP_ACT_NAV_ENTER) share_open_ap_modal(ui, rt);
         return true;
     }
@@ -1126,29 +1097,21 @@ bool zvp_ui_share_subpage_on_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t act_m
     }
     if (cur == s_sh.btn_qr) {
         if (act_mask & ZVP_ACT_NAV_UP) zvp_ui_set_focus_obj(ui, s_sh.btn_wifi_mode);
-        else if (act_mask & (ZVP_ACT_NAV_RIGHT | ZVP_ACT_DIAL_NEXT)) zvp_ui_set_focus_obj(ui, s_sh.btn_localsend);
+        else if (act_mask & (ZVP_ACT_NAV_RIGHT | ZVP_ACT_DIAL_NEXT)) zvp_ui_set_focus_obj(ui, s_sh.btn_ftp_auto);
         else if (act_mask & ZVP_ACT_NAV_DOWN) zvp_ui_set_focus_obj(ui, s_sh.btn_ftp_push);
         else if (act_mask & ZVP_ACT_DIAL_PREV) zvp_ui_set_focus_obj(ui, s_sh.btn_wifi_mode);
         else if (act_mask & ZVP_ACT_NAV_ENTER) share_open_qr_modal(ui, rt);
         return true;
     }
-    if (cur == s_sh.btn_localsend) {
-        if (act_mask & ZVP_ACT_NAV_UP) zvp_ui_set_focus_obj(ui, s_sh.btn_router);
-        else if (act_mask & (ZVP_ACT_NAV_LEFT | ZVP_ACT_DIAL_PREV)) zvp_ui_set_focus_obj(ui, s_sh.btn_qr);
-        else if (act_mask & (ZVP_ACT_NAV_RIGHT | ZVP_ACT_DIAL_NEXT)) zvp_ui_set_focus_obj(ui, s_sh.btn_ftp_auto);
-        else if (act_mask & ZVP_ACT_NAV_DOWN) zvp_ui_set_focus_obj(ui, s_sh.btn_ftp_push);
-        else if (act_mask & ZVP_ACT_NAV_ENTER) on_localsend_clicked(NULL);
-        return true;
-    }
     if (cur == s_sh.btn_ftp_auto) {
         if (act_mask & ZVP_ACT_NAV_UP) zvp_ui_set_focus_obj(ui, s_sh.btn_channel);
-        else if (act_mask & (ZVP_ACT_NAV_LEFT | ZVP_ACT_DIAL_PREV)) zvp_ui_set_focus_obj(ui, s_sh.btn_localsend);
+        else if (act_mask & (ZVP_ACT_NAV_LEFT | ZVP_ACT_DIAL_PREV)) zvp_ui_set_focus_obj(ui, s_sh.btn_qr);
         else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) zvp_ui_set_focus_obj(ui, s_sh.btn_ftp_push);
         else if (act_mask & ZVP_ACT_NAV_ENTER) on_ftp_auto_clicked(NULL);
         return true;
     }
     if (cur == s_sh.btn_ftp_push) {
-        if (act_mask & (ZVP_ACT_NAV_UP | ZVP_ACT_DIAL_PREV)) zvp_ui_set_focus_obj(ui, s_sh.btn_localsend);
+        if (act_mask & (ZVP_ACT_NAV_UP | ZVP_ACT_DIAL_PREV)) zvp_ui_set_focus_obj(ui, s_sh.btn_qr);
         else if (act_mask & ZVP_ACT_NAV_ENTER) on_ftp_push_clicked(NULL);
         return true;
     }

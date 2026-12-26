@@ -48,6 +48,9 @@ extern "C" {
 #define ZVP_USB_REC_INFO_FLAG_PACK12      (1u << 4) /* OP_INFO flags bit4: 固件支持 12-bit 实时打包 */
 #define ZVP_USB_REC_INFO_FLAG_MOVIE_HD30P (1u << 5) /* OP_INFO flags bit5: 0xFC0A122C == 0x4BB (HD 30P 视频档) */
 #define ZVP_USB_REC_INFO_FLAG_MODE_VALID  (1u << 6) /* OP_INFO flags bit6: 档位寄存器读取成功 */
+#define ZVP_USB_REC_INFO_FLAG_W0_OPENGATE (1u << 7) /* OP_INFO flags bit7: Mode 10 3:2 片门全开 (2016x1336) */
+#define ZVP_USB_REC_INFO_FLAG_W0_UNCOMP   (1u << 12) /* OP_INFO flags bit12: 相机当前选择无压真 12-bit (bit8..11 为 craw->mode) */
+#define ZVP_USB_REC_INFO_FLAG_W0_OG24P    (1u << 13) /* OP_INFO flags bit13: 3:2 片门当前为 24P (BINNING_24P) */
 
 struct zvp_craw_ctx;
 
@@ -135,6 +138,11 @@ typedef struct zvp_usb_rec_ctx {
     uint32_t audio_ring_size;
     uint32_t audio_last_wp;
 
+    /* 远程切换 HD 30P / 3:2 30P / 3:2 24P 回调 (0=HD30, 1=OG30, 2=OG24) */
+    int (*set_og_cb)(void *user, uint8_t og_preset);
+    int (*get_og_cb)(void *user);
+    void *og_user;
+
     zvp_usb_rec_log_fn_t log_fn;
 } zvp_usb_rec_ctx_t;
 
@@ -162,6 +170,10 @@ void zvp_usb_rec_build_frame_hdr(uint8_t out52[52],
 /* 控制器生命周期、libptp.so GOT Hook 安装与卸载 */
 void zvp_usb_rec_init(zvp_usb_rec_ctx_t *ctx, zvp_usb_rec_log_fn_t log_fn);
 void zvp_usb_rec_attach_craw(zvp_usb_rec_ctx_t *ctx, struct zvp_craw_ctx *craw);
+void zvp_usb_rec_attach_opengate_cb(zvp_usb_rec_ctx_t *ctx,
+                                    int (*set_cb)(void *user, uint8_t og_preset),
+                                    int (*get_cb)(void *user),
+                                    void *user);
 int  zvp_usb_rec_poll(zvp_usb_rec_ctx_t *ctx, uint64_t now_ms,
                       uint32_t craw_slots, uint32_t craw_stride);
 void zvp_usb_rec_shutdown(zvp_usb_rec_ctx_t *ctx);

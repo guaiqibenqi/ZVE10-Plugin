@@ -1205,8 +1205,13 @@ int zvp_bridge_init_opengate_ops(zvp_opengate_platform_ops_t *out_ops)
         return -1;
     }
     memset(out_ops, 0, sizeof(*out_ops));
-    out_ops->phys_read  = zvp_hal_phys_read;
-    out_ops->phys_write = zvp_hal_phys_write;
+    out_ops->phys_read        = zvp_hal_phys_read;
+    out_ops->phys_write       = zvp_hal_phys_write;
+    out_ops->find_module_base = zvp_hal_find_module_base;
+    out_ops->read_mem         = zvp_hal_read_mem;
+    out_ops->write_mem        = zvp_hal_write_mem;
+    out_ops->is_bypassed      = zvp_runtime_is_bypassed;
+    out_ops->log_msg          = zvp_hal_log_msg;
     return 0;
 }
 #endif /* ZVP_FEAT_HIRES */
@@ -1783,6 +1788,7 @@ int zvp_bridge_init_dexp_ops(zvp_dexp_platform_ops_t *out_ops)
     out_ops->is_pose_active           = dexp_plat_is_pose_active;
     out_ops->alloc                    = dexp_plat_alloc;
     out_ops->free                     = dexp_plat_free;
+    out_ops->scan_jpeg_offsets        = zvp_hal_scan_sd_jpeg_offsets;
     out_ops->before_ghost_free        = zvp_ui_dexp_ghost_detach;
     out_ops->log_msg                  = dexp_plat_log;
 #endif
@@ -2166,12 +2172,25 @@ bool zvp_bridge_shoot_category_read(uint8_t *out_category)
 {
     expmode_resolve();
     uint32_t value = UINT32_MAX;
-    if (!out_category || !s_expmode.read_category ||
-        s_expmode.read_category(ZVP_SHOOT_CATEGORY_BKID, &value) != 0 ||
-        (value & 0xffu) > 2u) {
+    if (!out_category || !s_expmode.read_category) {
         return false;
     }
-    *out_category = (uint8_t)((value & 0xffu) + ZVP_DIAL_CATEGORY_STILL);
+    int rc = s_expmode.read_category(ZVP_SHOOT_CATEGORY_BKID, &value);
+    uint8_t low = (uint8_t)(value & 0xffu);
+    if (rc != 0 || low > 2u) {
+        static int s_last_rc = 0;
+        static uint32_t s_last_val = 0u;
+        static bool s_logged = false;
+        if (!s_logged || s_last_rc != rc || s_last_val != value) {
+            s_logged = true;
+            s_last_rc = rc;
+            s_last_val = value;
+            zvp_logf("[mode_dial] category bk read failed: bkid=0x%08x rc=%d val=0x%08x",
+                     (unsigned)ZVP_SHOOT_CATEGORY_BKID, rc, (unsigned)value);
+        }
+        return false;
+    }
+    *out_category = (uint8_t)(low + ZVP_DIAL_CATEGORY_STILL);
     return true;
 }
 

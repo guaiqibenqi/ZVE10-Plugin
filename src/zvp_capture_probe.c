@@ -1853,6 +1853,7 @@ void zvp_capture_probe_drain_logs(void)
     }
 }
 
+#if defined(ZVP_ENABLE_PREREC_PROBE) && ZVP_ENABLE_PREREC_PROBE
 /* ============================================================================
  * P2 (v48): CacheRec / PreRec 只读观察钩子
  * 仅转发并记录调用次数、返回码与入参前若干字, 不修改任何参数与行为。
@@ -2569,6 +2570,7 @@ unsigned long _ZN5MprIf8RecStartEPNS_14RecTargetParamEm(void *self, const uint32
 #include <pthread.h>
 #include <unistd.h>
 
+#if ZVP_FEAT_VIDEO_META
 static zvp_clip_baseline_t g_p6_base;
 static volatile uint32_t g_p6_base_ready;
 static volatile uint32_t g_p6_thread_busy;
@@ -2612,6 +2614,12 @@ void zvp_p6_on_enterrec(void)
     }
     (void)pthread_detach(th);
 }
+#else
+void zvp_p6_on_enterrec(void)
+{
+    /* ZVP_FEAT_VIDEO_META=OFF 时不链接 m4root 扫描 HAL（修复 Issue #168） */
+}
+#endif /* ZVP_FEAT_VIDEO_META */
 
 static volatile uint32_t g_p6_other_calls;
 
@@ -2730,3 +2738,4 @@ unsigned long _ZN5MprIf17ClearMovieRecModeEm(void *self, unsigned long a2)
     }
     return rc;
 }
+#endif /* ZVP_ENABLE_PREREC_PROBE */

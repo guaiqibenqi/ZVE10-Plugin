@@ -60,25 +60,6 @@ static int temp_query_byte(zvp_osal_valloc_fn va, zvp_osal_snd_fn sn,
     return rc;
 }
 
-static int temp_query_raw(zvp_osal_valloc_fn va, zvp_osal_snd_fn sn,
-                         zvp_osal_free_fn fr, unsigned char cmd,
-                         unsigned char subcmd, unsigned char *out)
-{
-    void *msg = NULL;
-    if (!va || !sn || !fr) return -1;
-    if (va(ZVP_TEMP_OSAL_MSG_ID, &msg, 64u, 1u) != 0 || !msg) return -1;
-    memset(msg, 0, 64);
-    uint8_t *b = (uint8_t *)msg;
-    b[0] = 0x01;
-    b[1] = 0x01;
-    b[0x1a] = cmd;
-    b[0x1c] = subcmd;
-    int rc = sn(ZVP_TEMP_OSAL_MSG_ID, msg);
-    if (rc == 0 && out) memcpy(out, b + 0x10, 4u);
-    (void)fr(ZVP_TEMP_OSAL_MSG_ID, msg);
-    return rc;
-}
-
 /* 机身温度：cmd28 的原始值是 10 位 NTC 热敏电阻 ADC 计数（温度升高 → 阻值/计数下降）。
  * 按 NTC β 模型反算（上拉 4.7k、R25=10k、B=3435 为电路假设值）：绝对精度约±2~3°C，
  * 升温/回落趋势与相对变化可靠；raw694（静置）约 25.2°C。 */
@@ -131,12 +112,10 @@ static void *zvp_temp_monitor_thread(void *arg)
 
         unsigned char out[2];
         int box_c10 = -1, batt_c10 = -1;
-        int raw_box = -1, raw_batt = -1;
 
         out[0] = out[1] = 0;
         if (temp_query_byte(va, sn, fr, 28u, out) == 0) {
             int raw = (int)(out[0] | ((int)out[1] << 8));
-            raw_box = raw;
             if (raw >= 20 && raw <= 1015) {
                 box_c10 = conv_box_c10(raw);
             }
@@ -144,15 +123,10 @@ static void *zvp_temp_monitor_thread(void *arg)
         out[0] = out[1] = 0;
         if (temp_query_byte(va, sn, fr, 1u, out) == 0) {
             int raw = (int)out[0];
-            raw_batt = raw;
             if (raw > 0 && raw < 200) {
                 batt_c10 = conv_batt_c10(raw);
             }
         }
-        unsigned char alt[4] = {0,0,0,0};
-        int alt_rc = temp_query_raw(va, sn, fr, 31u, 12u, alt);
-        unsigned char alt27[4] = {0,0,0,0};
-        int alt27_rc = temp_query_raw(va, sn, fr, 27u, 0u, alt27);
 
         if (rt) {
             /* UI 同步由 runtime_on_animate_at 在 UI 线程检测数值变化后触发 */
@@ -161,20 +135,10 @@ static void *zvp_temp_monitor_thread(void *arg)
             rt->temp_valid = (box_c10 >= 0 || batt_c10 >= 0);
             if ((box_c10 != last_box || batt_c10 != last_batt) &&
                 (box_c10 >= 0 || batt_c10 >= 0)) {
-                zvp_logf("[temp] box=%d.%dC(raw=%d) batt=%d.%dC(raw=%d)",
-                         box_c10 / 10, box_c10 % 10, raw_box,
-                         batt_c10 / 10, batt_c10 % 10, raw_batt);
+                zvp_logf("[temp] box=%d.%dC batt=%d.%dC", box_c10 / 10, box_c10 % 10,
+                         batt_c10 / 10, batt_c10 % 10);
                 last_box = box_c10;
                 last_batt = batt_c10;
-            }
-            static int s_raw_logs = 0;
-            if (raw_box != -1 && raw_box != -1 && s_raw_logs < 24 &&
-                (raw_box <= 575 || raw_batt >= 102 || s_raw_logs < 4)) {
-                s_raw_logs++;
-                zvp_logf("[temp] diag rawbox=%d rawbatt=%d alt31_12 rc=%d b=%02x%02x%02x%02x alt27 rc=%d b=%02x%02x%02x%02x",
-                         raw_box, raw_batt, alt_rc,
-                         alt[0], alt[1], alt[2], alt[3], alt27_rc,
-                         alt27[0], alt27[1], alt27[2], alt27[3]);
             }
         }
         sleep(2);
